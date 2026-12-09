@@ -274,12 +274,23 @@ jobs:
 
           # Expected hashes — update when licenses are reviewed and approved
           EXPECTED_GLSLANG="17e70c676e1521ff3e4686f04a2053d93a7e28a33be8de7ec37ab0ff72feb677"
-          EXPECTED_SPIRV_TOOLS="cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+          # SPIRV-Tools' LICENSE is the Apache-2.0 text - its first 202 lines
+          # still hash to SPIRV-Cross's value below - followed, since cb1df99a
+          # (KhronosGroup/SPIRV-Tools#6988, 2026-10-23), by the BSD-3-Clause
+          # terms of one file, utils/git-sync-deps: a Python script that
+          # fetches the repository's dependencies, which no build here runs
+          # and no package carries. Reviewed for issue #5.
+          EXPECTED_SPIRV_TOOLS="7d52847928f607914a1218a7afd40d8d0fe1570dcf094205c276c8aa52d5a816"
           EXPECTED_SPIRV_HEADERS="ea43b1de38a6f90c488800d66dec1ed671e68cda530266bc96951fb5b6307613"
           EXPECTED_SPIRV_CROSS="cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
           EXPECTED_WGPU_MIT="c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4"
           EXPECTED_WGPU_APACHE="a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9"
-          EXPECTED_NAGA_MIT="dc0d97139e8205818c703741c7be7cb3b96888bd5917b8d6fc6133731e403c21"
+          # wgpu's LICENSE.MIT from v31 on: the copyright line reads 2026
+          # where v30's read 2025 (gfx-rs/wgpu 35332d21), and nothing else
+          # differs. The same text raised issue #2 from wgpu's trunk while
+          # v30.0.1 was the version that built. It went stale while issue
+          # #5 was open and nothing was hashed, and was reviewed with it.
+          EXPECTED_NAGA_MIT="f427ebe372a8ed2317b681a2ff8ff8a58ba98e64921e7d9428ea36ec7c2cbe25"
           EXPECTED_NAGA_APACHE="a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9"
           EXPECTED_CLSPV="2050d82ea19614989deac39163c471b6e753659dfd4e4e88c6f724624db59f32"
           EXPECTED_LLVM="8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
@@ -387,6 +398,30 @@ jobs:
               labels: ['license-change', 'automated']
             });
 
+  # ================================================================
+  #  Runner labels. Every macOS and Linux leg names its image -
+  #  macos-15, ubuntu-24.04, ubuntu-24.04-arm - never a floating
+  #  label: between v0.0.88 and the release after it GitHub moved
+  #  ubuntu-latest from 24.04 to 26.04 and retired macos-14 (2
+  #  November 2026), and no run succeeded. On 26.04 qemu-user-static
+  #  is a virtual package with no candidate and the noble ports
+  #  suites no longer match the host, so the linux-riscv64 legs of
+  #  LLVM and libfido2 died in apt; and GCC there is 15, where
+  #  v0.0.88 was built with 13. A job that names macos-14 is refused
+  #  at start and shows as cancelled, with no log. ubuntu-24.04 is
+  #  the image v0.0.88 was built on. A label moves by an edit here,
+  #  and it is part of the LLVM, clspv and translator cache keys, so
+  #  a cached build is never restored under another label. The macOS
+  #  label also sets a floor: only build-llvm.sh names a deployment
+  #  target (12.0), and the other C and C++ darwin archives take the
+  #  compiler's default for the image - 15.0 on macos-15. macos-15
+  #  has its own end: GitHub deprecates it on 2 August 2027, fails
+  #  jobs in brownouts from 1 November and retires it on 29 November
+  #  2027. The Windows legs and the single jobs (announce, resolve,
+  #  verify, tag, release, notify) keep their labels; the `os:` keys
+  #  beside `runner:` in the older matrices are family names nothing
+  #  reads.
+  # ================================================================
   build-glslang:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: [verify-licenses]
@@ -396,15 +431,15 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            runner: macos-14  # ARM64
+            runner: macos-15  # ARM64
             platform: darwin-arm64
             macos_arch: arm64
           - os: macos-latest
-            runner: macos-14  # Cross-compile x86_64 on ARM64
+            runner: macos-15  # Cross-compile x86_64 on ARM64
             platform: darwin-amd64
             macos_arch: x86_64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-amd64
           - os: ubuntu-latest
             runner: ubuntu-24.04-arm
@@ -419,11 +454,11 @@ jobs:
             mingw_arch: x86_64
             cross_compile_target: aarch64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -494,7 +529,7 @@ jobs:
 
       - name: Install the riscv64 cross toolchain (linux-riscv64)
         # The one cross leg among the native platforms: GitHub hosts no
-        # riscv64 runner, so ubuntu-latest builds with Ubuntu's own cross
+        # riscv64 runner, so ubuntu-24.04 builds with Ubuntu's own cross
         # toolchain, and the build script takes CMAKE_ARCH=riscv64.
         if: matrix.cross == 'riscv64'
         run: |
@@ -616,21 +651,21 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            runner: macos-14  # ARM64
+            runner: macos-15  # ARM64
             platform: darwin-arm64
             macos_arch: arm64
           - os: macos-latest
-            runner: macos-14  # Cross-compile x86_64 on ARM64
+            runner: macos-15  # Cross-compile x86_64 on ARM64
             platform: darwin-amd64
             macos_arch: x86_64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-amd64
           - os: ubuntu-latest
             runner: ubuntu-24.04-arm
             platform: linux-arm64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
           - os: windows-latest
@@ -710,9 +745,16 @@ jobs:
       - name: Install OpenSSL (macOS)
         if: startsWith(matrix.platform, 'darwin-')
         run: |
-          # macOS runners ship brew + openssl@3 preinstalled, but pin the
-          # dep explicitly so a runner-image rev never breaks the build.
+          # openssl@3 is named so its keg is there whatever the image
+          # carries. On the macos-15 image Homebrew links openssl@4 and
+          # keeps openssl@3 keg-only, so pkg-config's default path hands
+          # libfido2 OpenSSL 4, which 1.15.0 does not compile against
+          # (EVP_MD_meth_dup is gone from its headers). PKG_CONFIG_PATH
+          # puts the openssl@3 keg first - the one build-libfido2.sh
+          # bundles on darwin-arm64; darwin-amd64 builds its own OpenSSL
+          # and lists that ahead of this.
           brew install openssl@3 pkg-config cmake
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Setup MSYS2 (Windows)
         if: matrix.msystem
@@ -771,15 +813,15 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            runner: macos-14  # ARM64
+            runner: macos-15  # ARM64
             platform: darwin-arm64
             macos_arch: arm64
           - os: macos-latest
-            runner: macos-14  # Cross-compile x86_64 on ARM64
+            runner: macos-15  # Cross-compile x86_64 on ARM64
             platform: darwin-amd64
             macos_arch: x86_64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-amd64
           - os: ubuntu-latest
             runner: ubuntu-24.04-arm
@@ -794,11 +836,11 @@ jobs:
             mingw_arch: x86_64
             cross_compile_target: aarch64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -864,7 +906,7 @@ jobs:
 
       - name: Install the riscv64 cross toolchain (linux-riscv64)
         # The one cross leg among the native platforms: GitHub hosts no
-        # riscv64 runner, so ubuntu-latest builds with Ubuntu's own cross
+        # riscv64 runner, so ubuntu-24.04 builds with Ubuntu's own cross
         # toolchain, and the build script takes CMAKE_ARCH=riscv64.
         if: matrix.cross == 'riscv64'
         run: |
@@ -964,7 +1006,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             platform: linux-amd64
           - os: ubuntu-latest
             runner: ubuntu-24.04-arm
@@ -984,7 +1026,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # Linux: install ninja + python3 from apt.  Meson comes from pip,
-      # NOT apt — Ubuntu 24.04 (ubuntu-latest as of this writing) ships
+      # NOT apt — Ubuntu 24.04 (the image this leg names) ships
       # meson 1.3.2 via apt, but Mesa 26.0.6 requires meson >= 1.4.0.
       # pip3 install lands in $HOME/.local/bin, which we surface via
       # $GITHUB_PATH so subsequent steps (and the build script's
@@ -1068,13 +1110,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-arm64
             macos_arch: arm64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-amd64
             macos_arch: x86_64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-amd64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
@@ -1087,14 +1129,14 @@ jobs:
             msys_subsystem: CLANGARM64
             mingw_pkg_prefix: clang-aarch64
           # The one cross leg among the native platforms: GitHub hosts no
-          # riscv64 runner, so ubuntu-latest builds linux-riscv64 with Ubuntu's
+          # riscv64 runner, so ubuntu-24.04 builds linux-riscv64 with Ubuntu's
           # own cross toolchain (scripts/common.sh's IS_CROSS - the two-phase
           # shape wasm has) and runs what it built under qemu-user; board.yml
           # then proves the artifacts on a VisionFive 2.
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -1127,7 +1169,14 @@ jobs:
           # since matrix.platform is already distinct.
           # package-clang.sh is in the key because it decides what the
           # cached clang asset contains.
-          key: llvm-${{ matrix.platform }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-llvm.sh', 'scripts/common.sh', 'scripts/package-clang.sh') }}
+          # `matrix.runner` puts the runner label in the key, and on the
+          # macOS and Linux legs the label names the image: a kit is of
+          # the image that built it (the glibc its host tools link, the
+          # libstdc++ its archives were compiled against, the macOS SDK).
+          # While this label read ubuntu-latest the image moved from 24.04
+          # to 26.04 under an unchanged key: the linux-amd64 kit cached on
+          # 2026-12-01 is GCC 15's, where v0.0.88's was GCC 13's.
+          key: llvm-${{ matrix.platform }}-${{ matrix.runner }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-llvm.sh', 'scripts/common.sh', 'scripts/package-clang.sh') }}
 
       - name: Install the riscv64 cross toolchain (linux-riscv64)
         # Ubuntu's cross gcc with the -cross libc and libstdc++ (static
@@ -1292,13 +1341,13 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-arm64
             macos_arch: arm64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-amd64
             macos_arch: x86_64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-amd64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
@@ -1311,14 +1360,14 @@ jobs:
             msys_subsystem: CLANGARM64
             mingw_pkg_prefix: clang-aarch64
           # The one cross leg among the native platforms: GitHub hosts no
-          # riscv64 runner, so ubuntu-latest builds linux-riscv64 with Ubuntu's
+          # riscv64 runner, so ubuntu-24.04 builds linux-riscv64 with Ubuntu's
           # own cross toolchain (scripts/common.sh's IS_CROSS - the two-phase
           # shape wasm has) and runs what it built under qemu-user; board.yml
           # then proves the artifacts on a VisionFive 2.
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -1332,16 +1381,18 @@ jobs:
           path: ${{ runner.temp }}/output/clspv-${{ matrix.platform }}.*
           # Key composition:
           #   - platform: separate cache per target
+          #   - runner:   rebuild when the image changes, as the LLVM
+          #                kit it links is (see build-llvm's cache step)
           #   - clspv_sha: rebuild when clspv main moves
           #   - llvm_sha:  rebuild when LLVM (the linkage substrate) moves,
           #                even if clspv itself didn't change — clspv
           #                links against LLVM's internal headers and ABIs
           #   - script hashes: rebuild when our build recipe changes
-          # All four dimensions are necessary; dropping any one ships
+          # All five dimensions are necessary; dropping any one ships
           # mismatched binaries.
           # mingw_pkg_prefix busts the cache when the Windows toolchain
           # changes (see matching comment in build-llvm's cache step).
-          key: clspv-${{ matrix.platform }}-${{ needs.determine-shas.outputs.clspv_sha }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-clspv.sh', 'scripts/common.sh') }}
+          key: clspv-${{ matrix.platform }}-${{ matrix.runner }}-${{ needs.determine-shas.outputs.clspv_sha }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-clspv.sh', 'scripts/common.sh') }}
 
       # Everything below is gated on cache miss — on a hit the cached
       # tarball already lives at $RUNNER_TEMP/output and we skip straight
@@ -1443,13 +1494,13 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-arm64
             macos_arch: arm64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-amd64
             macos_arch: x86_64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-amd64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
@@ -1462,14 +1513,14 @@ jobs:
             msys_subsystem: CLANGARM64
             mingw_pkg_prefix: clang-aarch64
           # The one cross leg among the native platforms: GitHub hosts no
-          # riscv64 runner, so ubuntu-latest builds linux-riscv64 with Ubuntu's
+          # riscv64 runner, so ubuntu-24.04 builds linux-riscv64 with Ubuntu's
           # own cross toolchain (scripts/common.sh's IS_CROSS - the two-phase
           # shape wasm has) and runs what it built under qemu-user; board.yml
           # then proves the artifacts on a VisionFive 2.
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -1481,13 +1532,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/output/spirv-llvm-translator-${{ matrix.platform }}.*
-          # Same key dimensions as clspv: platform + translator SHA + LLVM
-          # SHA + script hashes.  Translator's link contract with LLVM is
-          # the same kind of internal-API binding clspv has, so an LLVM
+          # Same key dimensions as clspv: platform + runner + translator SHA
+          # + LLVM SHA + script hashes.  Translator's link contract with LLVM
+          # is the same kind of internal-API binding clspv has, so an LLVM
           # bump must invalidate this cache too.
           # mingw_pkg_prefix busts the cache when the Windows toolchain
           # changes (see matching comment in build-llvm's cache step).
-          key: spirv-llvm-translator-${{ matrix.platform }}-${{ needs.determine-shas.outputs.translator_sha }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-spirv-llvm-translator.sh', 'scripts/common.sh') }}
+          key: spirv-llvm-translator-${{ matrix.platform }}-${{ matrix.runner }}-${{ needs.determine-shas.outputs.translator_sha }}-${{ needs.determine-shas.outputs.llvm_sha }}-${{ matrix.mingw_pkg_prefix }}-${{ hashFiles('scripts/build-spirv-llvm-translator.sh', 'scripts/common.sh') }}
 
       - name: Download LLVM
         if: steps.cache-translator.outputs.cache-hit != 'true'
@@ -1576,13 +1627,13 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-arm64
             macos_arch: arm64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin-amd64
             macos_arch: x86_64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-amd64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
@@ -1591,10 +1642,10 @@ jobs:
           - runner: windows-latest
             platform: windows-arm64
             cross_compile_target: aarch64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: linux-riscv64
             cross: riscv64
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             platform: wasm
             wasm: true
     runs-on: ${{ matrix.runner }}
@@ -1710,13 +1761,13 @@ jobs:
       matrix:
         include:
           - platform: darwin-arm64
-            os: macos-14
+            os: macos-15
             wgpu_platform: macos-aarch64
           - platform: darwin-amd64
-            os: macos-latest
+            os: macos-15
             wgpu_platform: macos-x86_64
           - platform: linux-amd64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             wgpu_platform: linux-x86_64
           - platform: linux-arm64
             os: ubuntu-24.04-arm
@@ -1730,7 +1781,7 @@ jobs:
           # gfx-rs publishes no riscv64 binary: built from the same tag with
           # Rust's riscv64gc target (scripts/build-wgpu-native.sh).
           - platform: linux-riscv64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             source: true
     runs-on: ${{ matrix.os }}
     steps:
@@ -2078,7 +2129,13 @@ jobs:
   # ================================================================
   notify-failure:
     name: Open or update build-failing issue
-    if: failure() && startsWith(github.ref, 'refs/tags/')
+    # A tag run and a dispatched run - check-versions' nightly one, the
+    # case the paragraph above is about - open the issue; a push to main,
+    # the LLVM warm-up, does not. From e86d195 the condition was the tag
+    # alone: none of the eight dispatched runs between 2026-11-01 and
+    # 2026-12-05 succeeded, none opened a build-failing issue, and the
+    # nightly kept dispatching.
+    if: failure() && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch')
     needs:
       - announce
       - determine-shas

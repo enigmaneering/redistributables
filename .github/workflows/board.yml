@@ -2,7 +2,7 @@ name: board
 
 # The linux-riscv64 assets, proven on the silicon they are for: a VisionFive 2
 # registered as a self-hosted runner (labels self-hosted, linux, riscv64,
-# visionfive2). build-release.yml makes them on ubuntu-latest with Ubuntu's
+# visionfive2). build-release.yml makes them on ubuntu-24.04 with Ubuntu's
 # riscv64 cross toolchain and runs them under qemu-user; this runs the same
 # checks natively, on the artifacts of the run that just finished. A workflow
 # of its own, as in stdsyn: a job bound to the board queues while she is off,

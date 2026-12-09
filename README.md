@@ -33,7 +33,7 @@ All tools except `spirv-to-dxil` and `clang` are provided for:
 - WebAssembly
 
 **NOTE:** `linux-riscv64` is the one cross-compiled native platform: GitHub hosts no riscv64 runner, so
-`ubuntu-latest` builds it with Ubuntu's own riscv64 cross toolchain (`scripts/common.sh`'s `IS_CROSS`, the
+`ubuntu-24.04` builds it with Ubuntu's own riscv64 cross toolchain (`scripts/common.sh`'s `IS_CROSS`, the
 two-phase shape the WebAssembly build already has), verifies the tools under qemu-user, and `board.yml`
 proves the assets natively on a VisionFive 2 registered as a self-hosted runner. Its tools need glibc 2.38
 or newer on the target (Ubuntu 24.04 ships 2.39), as the asset's report records. Two tools differ in how
