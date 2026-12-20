@@ -7,7 +7,7 @@ WGPU=v29.0.1.1
 NAGA=v31.0.1
 SPIRV_TRANSLATOR=v23.1.4
 LIBFIDO2=
-LIBCBOR=0.15.1
+LIBCBOR=0.15.2
 HIDAPI=hidapi-0.16.0
 OPENSSL=3.5.10
 # Hand-maintained pins — NOT tracked by the nightly check. The LLVM family
@@ -27,4 +27,4 @@ LLVM_SHA=81d3c19137011a8f46495c8a3a24cf8a8c0a20df
 # (it tracks LLVM main in lockstep); moves with LLVM_SHA, never on its own.
 TRANSLATOR_SHA=8324c559351d1dad6c6b75f9854a3a392b9fd2ca
 LLVM_VERSION=23.0.0git
-UPDATED=2026-12-16 12:56:45 UTC
+UPDATED=2026-12-20 07:16:39 UTC
