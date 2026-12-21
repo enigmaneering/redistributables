@@ -36,8 +36,9 @@ All tools except `spirv-to-dxil` and `clang` are provided for:
 `ubuntu-24.04` builds it with Ubuntu's own riscv64 cross toolchain (`scripts/common.sh`'s `IS_CROSS`, the
 two-phase shape the WebAssembly build already has), verifies the tools under qemu-user, and `board.yml`
 proves the assets natively on a VisionFive 2 registered as a self-hosted runner. Its tools need glibc 2.38
-or newer on the target (Ubuntu 24.04 ships 2.39), as the asset's report records. Two tools differ in how
-they are made for it: `wgpu-native` is built from source with Rust's riscv64gc target
+or newer on the target (Ubuntu 24.04 ships 2.39), as the asset's report records; the board's own Debian
+ships 2.36, so `board.yml` runs the slim clang in an Ubuntu 24.04 userland kept on it. Two tools differ in
+how they are made for it: `wgpu-native` is built from source with Rust's riscv64gc target
 (`scripts/build-wgpu-native.sh`), since gfx-rs publishes no riscv64 binary, and `libfido2` links the
 target's libcrypto and libudev from Ubuntu's riscv64 multiarch packages.
 

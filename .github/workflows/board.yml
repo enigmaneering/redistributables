@@ -7,6 +7,24 @@ name: board
 # checks natively, on the artifacts of the run that just finished. A workflow
 # of its own, as in stdsyn: a job bound to the board queues while she is off,
 # and that must never hold build-release's verdict.
+#
+# The slim clang needs glibc 2.38 or newer - clang-linux-riscv64.report.txt
+# records the floor - and since 2026-11-19 the board's own system is StarFive's
+# Debian, whose glibc is 2.36: clang does not start there ("version
+# `GLIBC_2.38' not found", run 48457781082). So the checks that execute the
+# asset run in an Ubuntu 24.04 userland kept on the board at USERLAND, on the
+# board's own kernel and cores. 24.04 is the Ubuntu the assets are built on,
+# and the last LTS that supports this board: from 25.10 Ubuntu supports RVA23
+# hardware only, and the JH7110 is RVA20.
+#
+# The userland is Ubuntu Base 24.04.5 for riscv64 (glibc 2.39), unpacked there
+# once by hand as root, to be replaced and never upgraded:
+#   https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-riscv64.tar.gz
+#   sha256 651c516f291259ec913caa1efd0cfff738cd223adfc6617c884f07af487f08cf
+#   mkdir -p /srv/ubuntu-24.04-riscv64
+#   tar -xzpf <the tarball> --numeric-owner -C /srv/ubuntu-24.04-riscv64
+#   chmod 700 /srv/ubuntu-24.04-riscv64
+# Entering it takes root (mount, chroot), which the runner on the board has.
 on:
   workflow_run:
     workflows: ["Build and Release Redistributables"]
@@ -27,32 +45,46 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: [self-hosted, linux, riscv64, visionfive2]
     timeout-minutes: 45
+    env:
+      USERLAND: /srv/ubuntu-24.04-riscv64
     steps:
       - name: Download the linux-riscv64 artifacts
         uses: actions/download-artifact@v4
         with:
-          # Not the 2 GB dev kit: the board has a 7.5 GB eMMC. minimatch braces.
+          # Not the dev kit: nothing here reads it. minimatch braces.
           pattern: "{clang,clspv,spirv-llvm-translator}-linux-riscv64"
           merge-multiple: true
           path: assets
           run-id: ${{ github.event.workflow_run.id || inputs.run_id }}
           github-token: ${{ github.token }}
 
+      # The board's kernel and glibc, what arrived, the userland's glibc and
+      # the floor the asset records. Whether the board has a readelf is said
+      # here and decided in the archives step, the one that uses it.
       - name: The board and what arrived
         run: |
-          uname -m && grep -m1 isa /proc/cpuinfo && ldd --version | head -1
+          uname -rm && grep -m1 isa /proc/cpuinfo && ldd --version | head -1
           ls -la assets
+          [ "$(id -u)" = 0 ] || { echo "this job needs a runner that is root (mount, chroot): this one runs as $(id -un)"; exit 1; }
+          [ -x "$USERLAND/bin/sh" ] || { echo "no userland at $USERLAND: unpack Ubuntu Base 24.04.5 for riscv64 there, as the head of board.yml says"; exit 1; }
+          /usr/sbin/chroot "$USERLAND" /bin/sh -c '. /etc/os-release && echo "$PRETTY_NAME: $(getconf GNU_LIBC_VERSION)"'
+          grep -m1 'glibc floor' assets/clang-linux-riscv64.report.txt || echo "the report names no glibc floor"
+          command -v readelf || echo "no readelf on the board: a run that brings the archives stops at the archives step"
 
       # package-clang.sh's execution checks, natively: the asset starts, names
       # its pin, has every backend, compiles freestanding for the triples e
-      # uses, reads back what it emitted, and links a wasm module.
-      - name: The slim clang runs on riscv64
+      # uses, reads back what it emitted, and links a wasm module. Written to
+      # a file here and run by the next step: every check either stops the
+      # file or says what it found.
+      - name: The checks
         run: |
-          set -e
+          cat > checks.sh <<'CHECKS'
           tar -xzf assets/clang-linux-riscv64.tar.gz
           C="$PWD/clang-linux-riscv64/bin"
           "$C/clang" --version
-          "$C/clang" --version | head -1 | grep -q "$(cat clang-linux-riscv64/VERSION)"
+          V=$(cat clang-linux-riscv64/VERSION)
+          [ -n "$V" ] || { echo "the asset names no pin: VERSION is empty"; exit 1; }
+          "$C/clang" --version | head -1 | grep -qF "$V" || { echo "clang does not name its pin $V"; exit 1; }
           "$C/clang" -print-resource-dir
           for b in x86-64 aarch64 riscv64 loongarch64 ppc64le systemz wasm32 wasm64 nvptx64 amdgcn spirv64; do
             "$C/clang" -print-targets | grep -qE "^[[:space:]]+$b[[:space:]]+-" || { echo "backend $b missing"; exit 1; }
@@ -62,9 +94,34 @@ jobs:
             "$C/clang" --target=$t -ffreestanding -nostdlib -fno-builtin -O2 -c probe.c -o "probe-$t.o"
             echo "compiled for $t"
           done
-          "$C/llvm-objdump" -d probe-riscv64-unknown-linux-gnu.o | grep -q e_probe && echo "llvm-objdump reads the riscv64 object"
-          "$C/lld" -flavor wasm --no-entry --export=e_probe -o probe.wasm probe-wasm32-unknown-unknown.o && echo "lld links a wasm module"
-          "$C/wasm-ld" --version | head -1
+          D=$("$C/llvm-objdump" -d probe-riscv64-unknown-linux-gnu.o) || { echo "llvm-objdump fails on the riscv64 object"; exit 1; }
+          echo "$D" | grep -q e_probe || { echo "llvm-objdump does not show e_probe in the riscv64 object"; exit 1; }
+          echo "llvm-objdump reads the riscv64 object"
+          "$C/lld" -flavor wasm --no-entry --export=e_probe -o probe.wasm probe-wasm32-unknown-unknown.o || { echo "lld does not link the wasm module"; exit 1; }
+          [ "$(od -An -tx1 -N4 probe.wasm | tr -d ' \n')" = 0061736d ] || { echo "what lld wrote is not a wasm module"; exit 1; }
+          echo "lld links a wasm module"
+          L=$("$C/wasm-ld" --version) || { echo "wasm-ld does not start"; exit 1; }
+          echo "$L" | head -1 | grep LLD || { echo "wasm-ld --version does not say LLD"; exit 1; }
+          CHECKS
+
+      # The checks, in the userland: a mount namespace of this step's own
+      # binds the userland read-only, with the workspace at /mnt, the board's
+      # /proc and /dev and a /tmp of its own. No mount shows on the board
+      # itself, a write into the userland is refused, and the namespace ends
+      # with the step's last process. The checks get no environment but PATH,
+      # under the shell a step gets here by default, bash -e; exec, so that the
+      # process the runner stops on a cancel is the one reading the checks.
+      - name: The slim clang runs on riscv64
+        run: |
+          exec unshare --mount --propagation private sh -ec '
+            mount --bind "$USERLAND" "$USERLAND"
+            mount --bind "$PWD" "$USERLAND/mnt"
+            mount -t proc proc "$USERLAND/proc"
+            mount --bind /dev "$USERLAND/dev"
+            mount -t tmpfs tmpfs "$USERLAND/tmp"
+            mount -o remount,bind,ro "$USERLAND"
+            exec /usr/sbin/chroot "$USERLAND" /usr/bin/env -i --chdir=/mnt PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -e checks.sh
+          '
 
       # The static archives of the LLVM family are riscv64 objects. Present on
       # a tag or dispatch run of build-release (clspv and the translator are
@@ -75,6 +132,7 @@ jobs:
           n=0
           for a in assets/clspv-linux-riscv64.tar.gz assets/spirv-llvm-translator-linux-riscv64.tar.gz; do
             [ -f "$a" ] || { echo "$a not in this run (LLVM-only run)"; continue; }
+            command -v readelf > /dev/null || { echo "no readelf on the board: this step needs binutils"; exit 1; }
             tar -xzf "$a"
             for lib in $(tar -tzf "$a" | grep '\.a$'); do
               readelf -h "$lib" | grep -m1 'Machine:' | grep -q 'RISC-V' || { echo "$lib is not RISC-V"; readelf -h "$lib" | grep -m1 Machine; exit 1; }
