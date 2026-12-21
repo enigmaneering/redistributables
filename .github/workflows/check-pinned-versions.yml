@@ -1,0 +1,168 @@
+name: Check Pinned Versions
+
+# libfido2 is built at the version scripts/build-libfido2.sh names, and
+# build-release.yml's verify-licenses job hashes the LICENSE of that tag.
+# Moving it is a reviewed edit of both, so a newer upstream tag is
+# reported here, as an issue, and nothing is built for it: this workflow
+# holds no permission to push or to dispatch.
+#
+# check-versions.yml could not see libfido2. It asked GitHub's releases
+# API, and Yubico publishes tags and no releases, so the answer was a 404
+# and CURRENT_VERSIONS.txt said LIBFIDO2= from 4 July 2026. The build
+# script was written at 1.15.0 on 1 July 2026, eleven weeks after 1.17.0
+# was tagged with the fix for Yubico's advisory YSA-2026-01, and built
+# 1.15.0 until 21 December. Tags are read with git ls-remote: no API, so
+# none of its rate limits.
+#
+# One issue per upstream version, recognised by its title among the
+# issues labelled upstream-version, open or closed. Closing one without
+# moving the pin therefore says "seen, staying", and the check is silent
+# until the next tag.
+#
+# Not covered: the script's other pins. check-versions.yml still records
+# upstream's latest libcbor, hidapi and OpenSSL in CURRENT_VERSIONS.txt.
+
+on:
+  schedule:
+    # Off the hour, where GitHub starts scheduled runs late.
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      libfido2_latest:
+        description: "Test only: treat this as upstream's newest libfido2 tag (x.y.z) instead of asking upstream"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  libfido2:
+    name: libfido2 pin against upstream tags
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the pin and upstream's newest tag
+        id: cmp
+        env:
+          TEST_LATEST: ${{ inputs.libfido2_latest }}
+        run: |
+          set -euo pipefail
+          script=scripts/build-libfido2.sh
+          tag_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+          # The pin is the default the build script gives LIBFIDO2_VERSION.
+          PIN=$(sed -n 's/^: "\${LIBFIDO2_VERSION:=\([^}]*\)}".*/\1/p' "$script")
+          if ! [[ "$PIN" =~ $tag_re ]]; then
+            echo "::error file=$script::found no single line of the form : \"\${LIBFIDO2_VERSION:=x.y.z}\" (read '${PIN//$'\n'/ }'); this check takes the pin from that line and is blind without it"
+            exit 1
+          fi
+
+          if [ -n "$TEST_LATEST" ]; then
+            if ! [[ "$TEST_LATEST" =~ $tag_re ]]; then
+              echo "::error::libfido2_latest must look like 1.18.0, got '$TEST_LATEST'"
+              exit 1
+            fi
+            LATEST=$TEST_LATEST
+            SOURCE=test
+          else
+            # A failed fetch must not read as "no newer tag": three tries,
+            # and the job fails if they bring nothing or nothing x.y.z.
+            TAGS=""
+            for try in 1 2 3; do
+              TAGS=$(git ls-remote --tags --refs https://github.com/Yubico/libfido2.git) && [ -n "$TAGS" ] && break
+              TAGS=""
+              [ "$try" = 3 ] || sleep 20
+            done
+            if [ -z "$TAGS" ]; then
+              echo "::error::git ls-remote gave no tags for Yubico/libfido2 in three tries; nothing was compared"
+              exit 1
+            fi
+            LATEST=$(printf '%s\n' "$TAGS" | sed -n 's|^.*refs/tags/||p' | grep -E "$tag_re" | sort -V | tail -1) || true
+            if [ -z "$LATEST" ]; then
+              echo "::error::no tag of Yubico/libfido2 looks like x.y.z; nothing was compared"
+              exit 1
+            fi
+            SOURCE=upstream
+          fi
+
+          if [ "$LATEST" = "$PIN" ]; then
+            STATE=current
+          elif [ "$(printf '%s\n%s\n' "$PIN" "$LATEST" | sort -V | tail -1)" = "$LATEST" ]; then
+            STATE=behind
+          else
+            STATE=ahead
+            echo "::warning::the build pins libfido2 $PIN, which is newer than upstream's newest tag $LATEST"
+          fi
+
+          echo "libfido2: the build pins $PIN; newest tag ($SOURCE) $LATEST; $STATE"
+          echo "libfido2: the build pins \`$PIN\`; newest tag ($SOURCE) \`$LATEST\`; **$STATE**" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "pin=$PIN"
+            echo "latest=$LATEST"
+            echo "state=$STATE"
+            echo "source=$SOURCE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Report a newer tag once
+        if: steps.cmp.outputs.state == 'behind'
+        uses: actions/github-script@v7
+        env:
+          PIN: ${{ steps.cmp.outputs.pin }}
+          LATEST: ${{ steps.cmp.outputs.latest }}
+          SOURCE: ${{ steps.cmp.outputs.source }}
+        with:
+          script: |
+            const { PIN: pin, LATEST: latest, SOURCE: source } = process.env;
+            const { owner, repo } = context.repo;
+            const label = 'upstream-version';
+
+            // The search below goes by this label: make it on its first use.
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              await github.rest.issues.createLabel({
+                owner, repo, name: label, color: '5319e7',
+                description: 'A hand-pinned dependency has a newer upstream tag',
+              });
+            }
+
+            const reported = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'all', labels: label, per_page: 100,
+            });
+            const seen = reported.find(i => !i.pull_request && i.title.startsWith(`libfido2 ${latest} `));
+            if (seen) {
+              core.notice(`libfido2 ${latest} was reported in issue ${seen.number}, now ${seen.state}; nothing opened`);
+              return;
+            }
+
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              ...(source === 'test'
+                ? ['**Test run.** The newest tag was given by hand (`libfido2_latest`), not read from upstream.', '']
+                : []),
+              `Yubico has tagged libfido2 ${latest}. \`scripts/build-libfido2.sh\` builds ${pin}, and the verify-licenses job of \`build-release.yml\` hashes the LICENSE of that tag.`,
+              '',
+              'Nothing was built or released because of this.',
+              '',
+              `- What changed: https://github.com/Yubico/libfido2/compare/${pin}...${latest} (its NEWS file is in that diff)`,
+              '- Whether it fixes something that ships here: https://www.yubico.com/support/security-advisories/',
+              '',
+              "Moving the pin is an edit of the script's default together with the gate's tag and LICENSE hash, and a look at what the archives then carry.",
+              '',
+              `Closing this issue without moving the pin silences the check for ${latest}; a later tag opens a new issue.`,
+              '',
+              `Found by ${run}.`,
+            ].join('\n');
+
+            const created = await github.rest.issues.create({
+              owner, repo,
+              title: `libfido2 ${latest} is tagged upstream — the build pins ${pin}`,
+              body,
+              labels: [label, 'automated'],
+            });
+            core.notice(`Opened issue ${created.data.number}: libfido2 ${latest} is tagged upstream`);

@@ -49,14 +49,17 @@ jobs:
           echo "spirv_translator=$SPIRV_TRANSLATOR" >> $GITHUB_OUTPUT
           echo "SPIRV-LLVM-Translator: $SPIRV_TRANSLATOR"
 
-          # FIDO2 stack — libfido2 + libcbor + hidapi + OpenSSL.  These
-          # are bundled inside the libfido2-<platform>.tar.gz artifact
-          # (see scripts/build-libfido2.sh).  hidapi's tag pattern is
+          # FIDO2 stack — libcbor + hidapi + OpenSSL.  These are bundled
+          # inside the libfido2-<platform>.tar.gz artifact (see
+          # scripts/build-libfido2.sh).  hidapi's tag pattern is
           # `hidapi-X.Y.Z`, not `vX.Y.Z`, so we scrape tag_name verbatim.
-          LIBFIDO2=$(curl -s https://api.github.com/repos/Yubico/libfido2/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "libfido2=$LIBFIDO2" >> $GITHUB_OUTPUT
-          echo "libfido2: $LIBFIDO2"
-
+          #
+          # libfido2 itself is not asked about here.  Yubico publishes
+          # tags and no GitHub releases, so releases/latest answered 404,
+          # the tag came back empty and CURRENT_VERSIONS.txt said
+          # LIBFIDO2= from 4 July 2026.  check-pinned-versions.yml
+          # compares upstream's tags with the version the script builds
+          # and opens an issue when there is a newer one.
           LIBCBOR=$(curl -s https://api.github.com/repos/PJK/libcbor/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "v?([^"]+)".*/\1/')
           echo "libcbor=$LIBCBOR" >> $GITHUB_OUTPUT
           echo "libcbor: $LIBCBOR"
@@ -88,7 +91,6 @@ jobs:
             CURRENT_WGPU=$(grep "WGPU=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
             CURRENT_NAGA=$(grep "NAGA=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
             CURRENT_SPIRV_TRANSLATOR=$(grep "SPIRV_TRANSLATOR=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_LIBFIDO2=$(grep "LIBFIDO2=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
             CURRENT_LIBCBOR=$(grep "LIBCBOR=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
             CURRENT_HIDAPI=$(grep "HIDAPI=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
             CURRENT_OPENSSL=$(grep "OPENSSL=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
@@ -100,7 +102,6 @@ jobs:
             echo "  Naga: $CURRENT_NAGA -> ${{ steps.versions.outputs.naga }}"
             echo "  SPIRV-LLVM-Translator: $CURRENT_SPIRV_TRANSLATOR -> ${{ steps.versions.outputs.spirv_translator }}"
             echo "  LLVM / clspv: pinned in CURRENT_VERSIONS.txt (not tracked)"
-            echo "  libfido2: $CURRENT_LIBFIDO2 -> ${{ steps.versions.outputs.libfido2 }}"
             echo "  libcbor: $CURRENT_LIBCBOR -> ${{ steps.versions.outputs.libcbor }}"
             echo "  hidapi: $CURRENT_HIDAPI -> ${{ steps.versions.outputs.hidapi }}"
             echo "  OpenSSL: $CURRENT_OPENSSL -> ${{ steps.versions.outputs.openssl }}"
@@ -110,7 +111,6 @@ jobs:
                [ "$CURRENT_WGPU" != "${{ steps.versions.outputs.wgpu }}" ] || \
                [ "$CURRENT_NAGA" != "${{ steps.versions.outputs.naga }}" ] || \
                [ "$CURRENT_SPIRV_TRANSLATOR" != "${{ steps.versions.outputs.spirv_translator }}" ] || \
-               [ "$CURRENT_LIBFIDO2" != "${{ steps.versions.outputs.libfido2 }}" ] || \
                [ "$CURRENT_LIBCBOR" != "${{ steps.versions.outputs.libcbor }}" ] || \
                [ "$CURRENT_HIDAPI" != "${{ steps.versions.outputs.hidapi }}" ] || \
                [ "$CURRENT_OPENSSL" != "${{ steps.versions.outputs.openssl }}" ]; then
@@ -147,7 +147,6 @@ jobs:
           WGPU=${{ steps.versions.outputs.wgpu }}
           NAGA=${{ steps.versions.outputs.naga }}
           SPIRV_TRANSLATOR=${{ steps.versions.outputs.spirv_translator }}
-          LIBFIDO2=${{ steps.versions.outputs.libfido2 }}
           LIBCBOR=${{ steps.versions.outputs.libcbor }}
           HIDAPI=${{ steps.versions.outputs.hidapi }}
           OPENSSL=${{ steps.versions.outputs.openssl }}

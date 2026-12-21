@@ -34,9 +34,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/../build}"
 OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 
-# Version pinning — bump these for updates.  These are the current
-# stable tags as of writing; the check-versions workflow will flag
-# newer releases.
+# Version pinning — bump these for updates.  check-pinned-versions.yml
+# reads the libfido2 line below each night, compares it with upstream's
+# newest tag and opens an issue when there is a newer one: keep the
+# line's shape.  The other three are not watched that way.
+# check-versions.yml records upstream's latest libcbor, hidapi and
+# OpenSSL in CURRENT_VERSIONS.txt, which this script does not read.
 #
 # libfido2 is held at 1.17.0 or later for its Windows loader.  Yubico's
 # advisory YSA-2026-01 (CVE-2026-40947) covers every release before it:
