@@ -294,6 +294,20 @@ if [[ "$PLATFORM" == windows-* ]]; then
     # provides; libmental's Windows arm64 build supplies a shim under
     # that symbol name to close the gap.  Keeps libfido2 uniform across
     # both Windows msystems.
+    #
+    # -DHAVE_ENDIAN_H=OFF answers libfido2's check for <endian.h> before
+    # it is asked.  mingw-w64 has no such header, but Clang 23 ships one
+    # among its own (llvm/llvm-project#186032), so under CLANGARM64 the
+    # check began to succeed - and libfido2 then skips the Windows
+    # branch of openbsd-compat.h, whose <winsock2.h> is where its sources
+    # get u_char and u_int on MinGW (mingw-w64 declares them in
+    # _bsd_types.h, which the winsock headers include and <sys/types.h>
+    # does not).  Run 48659736492 stopped there, on "unknown type name
+    # 'u_char'".  Held off, libfido2 takes the path v0.0.88 was built
+    # on: byte order through ws2_32's htonl/ntohl and its own
+    # htole32/htole64.  MINGW64's gcc has no <endian.h> to find, so the
+    # flag changes nothing there today.  libfido2 1.16.0 and 1.17.0
+    # carry the same openbsd-compat.h: moving to either does not lift it.
     LIBFIDO2_CFLAGS="-Wno-error -DHAVE_CLOCK_GETTIME=1"
     export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$BUILD_DIR/libcbor-install-$PLATFORM/lib/pkgconfig"
     cmake ../"libfido2-${LIBFIDO2_VERSION}" \
@@ -307,6 +321,7 @@ if [[ "$PLATFORM" == windows-* ]]; then
         -DBUILD_MANPAGES=OFF \
         -DBUILD_EXAMPLES=OFF \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DHAVE_ENDIAN_H=OFF \
         "-DCMAKE_C_FLAGS=$LIBFIDO2_CFLAGS" \
         "-DCBOR_INCLUDE_DIRS=$BUILD_DIR/libcbor-install-$PLATFORM/include" \
         "-DCBOR_LIBRARY_DIRS=$BUILD_DIR/libcbor-install-$PLATFORM/lib" \

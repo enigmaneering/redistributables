@@ -421,6 +421,17 @@ jobs:
   #  verify, tag, release, notify) keep their labels; the `os:` keys
   #  beside `runner:` in the older matrices are family names nothing
   #  reads.
+  #
+  #  The Windows compilers are MSYS2's, and they arrive with
+  #  msys2/setup-msys2: every use leaves `update` off, so pacman
+  #  installs what the database inside that release's base installer
+  #  names. The action is named by release for the reason the images
+  #  are: under @v2 the base went from 20260927 (v2.33.0, clang
+  #  22.1.8) to 20261120 (v2.34.0, clang 23.1.5) to 20261216
+  #  (v2.35.0) with no edit here, and clang 23 broke libfido2 on
+  #  windows-arm64 (run 48659736492; build-libfido2.sh says how).
+  #  v2.34.0 is the release that run used. A newer base is an edit
+  #  of the nine `uses:` lines.
   # ================================================================
   build-glslang:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -467,7 +478,7 @@ jobs:
 
       - name: Setup MinGW (Windows)
         if: matrix.mingw_arch
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: MINGW64
           update: false
@@ -496,7 +507,14 @@ jobs:
         run: |
           # Download llvm-mingw which has ARM64 runtime libraries
           curl -L -o llvm-mingw.zip https://github.com/mstorsjo/llvm-mingw/releases/download/20260311/llvm-mingw-20260311-ucrt-x86_64.zip
-          unzip -q llvm-mingw.zip
+          # Windows' own bsdtar unpacks the zip, named by its full path:
+          # this bash is Git for Windows', where a plain `tar` is GNU tar,
+          # which reads no zip, and `unzip` was only ever what Git bundled.
+          # Git for Windows 2.56.1(2) left it out (git-for-windows/git#6585),
+          # image 20261207.335 carried that Git, and run 48659736492 lost
+          # its wgpu-native leg to "unzip: command not found" while this
+          # step and its two twins sat behind the llvm-mingw cache.
+          /c/Windows/System32/tar.exe -xf llvm-mingw.zip
 
       - name: Setup ARM64 libraries
         if: matrix.cross_compile_target == 'aarch64'
@@ -647,7 +665,10 @@ jobs:
     needs: [verify-licenses]
     name: "Build libfido2 (${{ matrix.platform }})"
     strategy:
-      fail-fast: true
+      # Not fail-fast: in run 48659736492 the windows-arm64 leg failed
+      # and cancelled windows-amd64 while it was still compiling OpenSSL,
+      # so the run could not say whether one leg was broken or two.
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest
@@ -758,7 +779,7 @@ jobs:
 
       - name: Setup MSYS2 (Windows)
         if: matrix.msystem
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msystem }}
           update: false
@@ -849,7 +870,7 @@ jobs:
 
       - name: Setup MinGW (Windows)
         if: matrix.mingw_arch
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: MINGW64
           update: false
@@ -877,7 +898,9 @@ jobs:
         run: |
           # Download llvm-mingw which has ARM64 runtime libraries
           curl -L -o llvm-mingw.zip https://github.com/mstorsjo/llvm-mingw/releases/download/20260311/llvm-mingw-20260311-ucrt-x86_64.zip
-          unzip -q llvm-mingw.zip
+          # Windows' own bsdtar, not an unzip out of Git's bundle: see
+          # the same step in build-glslang.
+          /c/Windows/System32/tar.exe -xf llvm-mingw.zip
 
       - name: Setup ARM64 libraries
         if: matrix.cross_compile_target == 'aarch64'
@@ -1058,7 +1081,7 @@ jobs:
       # the modern path.
       - name: Setup MSYS2 (Windows)
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msys_subsystem }}
           update: false
@@ -1210,7 +1233,7 @@ jobs:
         # arch and the resulting artifact contains x86_64 binaries
         # mislabeled as arm64 (the bug v0.0.67 shipped with).
         if: steps.cache-llvm.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msys_subsystem }}
           install: >-
@@ -1272,7 +1295,7 @@ jobs:
         # llvm-readobj come out of the dev kit itself. Same msystem as the
         # build, so uname and the PATH prefix agree with the cold path.
         if: steps.cache-llvm.outputs.cache-hit == 'true' && runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msys_subsystem }}
           install: >-
@@ -1438,7 +1461,7 @@ jobs:
         # __imp__setjmp) won't resolve, OR the clspv compile picks up
         # the wrong arch.
         if: steps.cache-clspv.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msys_subsystem }}
           install: >-
@@ -1571,7 +1594,7 @@ jobs:
         # windows-amd64, CLANGARM64 on windows-arm64.  Same rationale
         # as the matching install step in build-clspv.
         if: steps.cache-translator.outputs.cache-hit != 'true' && runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: ${{ matrix.msys_subsystem }}
           install: >-
@@ -1678,7 +1701,7 @@ jobs:
       #   - aarch64-pc-windows-gnullvm → aarch64-w64-mingw32-clang (llvm-mingw)
       - name: Setup MinGW (Windows)
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: MINGW64
           update: false
@@ -1702,7 +1725,9 @@ jobs:
           # llvm-mingw provides the aarch64-w64-mingw32-clang linker that
           # the aarch64-pc-windows-gnullvm Rust target requires.
           curl -L -o llvm-mingw.zip https://github.com/mstorsjo/llvm-mingw/releases/download/20260311/llvm-mingw-20260311-ucrt-x86_64.zip
-          unzip -q llvm-mingw.zip
+          # Windows' own bsdtar, not an unzip out of Git's bundle: see
+          # the llvm-mingw step in build-glslang.
+          /c/Windows/System32/tar.exe -xf llvm-mingw.zip
 
       - name: Install Emscripten (WASM)
         if: matrix.wasm
@@ -1757,7 +1782,10 @@ jobs:
     needs: [verify-licenses]
     name: Download wgpu-native (Prebuilt)
     strategy:
-      fail-fast: true
+      # Not fail-fast: in run 48659736492 the windows-amd64 leg failed
+      # within twelve seconds and cancelled three others, the riscv64
+      # source build among them, which then went untested.
+      fail-fast: false
       matrix:
         include:
           - platform: darwin-arm64
@@ -1857,9 +1885,15 @@ jobs:
           echo "Downloading: $DOWNLOAD_URL"
           curl -sL -o wgpu.zip "$DOWNLOAD_URL"
 
-          # Extract
+          # Extract. The Windows legs use the system's bsdtar by its full
+          # path, for the reason given at build-glslang's llvm-mingw step;
+          # macOS and Ubuntu bring an unzip of their own.
           mkdir -p extract
-          unzip -q wgpu.zip -d extract
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            /c/Windows/System32/tar.exe -xf wgpu.zip -C extract
+          else
+            unzip -q wgpu.zip -d extract
+          fi
 
           # Package
           PACKAGE_DIR="output/wgpu-${{ matrix.platform }}"
