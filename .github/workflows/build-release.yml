@@ -236,7 +236,7 @@ jobs:
           # FIDO2 stack: pin to the exact release tags build-libfido2.sh
           # consumes so a licence amendment in a future tag doesn't
           # slip past the check.
-          git clone --depth 1 --branch 1.15.0 https://github.com/Yubico/libfido2.git libfido2
+          git clone --depth 1 --branch 1.17.0 https://github.com/Yubico/libfido2.git libfido2
           git clone --depth 1 --branch v0.11.0 https://github.com/PJK/libcbor.git libcbor
           git clone --depth 1 --branch hidapi-0.14.0 https://github.com/libusb/hidapi.git hidapi
           # OpenSSL: bundled inside every Windows libfido2 tarball
@@ -302,7 +302,11 @@ jobs:
           EXPECTED_LLD="f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"
           EXPECTED_SPIRV_TRANSLATOR="e3bc36440fc927c62d5cc24efeefe225a14d4e34ffeb0c92e430625cce9ee444"
           EXPECTED_MESA="0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615"
-          EXPECTED_LIBFIDO2="e8946152897134a9e9205b0db0659dd77c279de683d7cc64465629a12d1abfd8"
+          # libfido2's LICENSE at 1.17.0: the copyright line reads
+          # 2018-2026 where 1.15.0's read 2018-2024 (Yubico/libfido2
+          # 66862b0 and eecd061), and nothing else differs. Reviewed with
+          # the move to 1.17.0.
+          EXPECTED_LIBFIDO2="4aad6cad5e570c10cccd1a6124bf2690eedb548b709fede991ed41326122ee2a"
           EXPECTED_LIBCBOR="6a5e182d758db66ecad6e6fa304dc637d4d2585bafceb5003c86e8dc9f6344ff"
           EXPECTED_HIDAPI="7d3b087c34f35d4d538e3bcddd1ff8f66e92f9ef336881999482800ddf840913"
           EXPECTED_OPENSSL="7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
@@ -769,11 +773,14 @@ jobs:
           # openssl@3 is named so its keg is there whatever the image
           # carries. On the macos-15 image Homebrew links openssl@4 and
           # keeps openssl@3 keg-only, so pkg-config's default path hands
-          # libfido2 OpenSSL 4, which 1.15.0 does not compile against
-          # (EVP_MD_meth_dup is gone from its headers). PKG_CONFIG_PATH
-          # puts the openssl@3 keg first - the one build-libfido2.sh
-          # bundles on darwin-arm64; darwin-amd64 builds its own OpenSSL
-          # and lists that ahead of this.
+          # libfido2 OpenSSL 4, while build-libfido2.sh bundles the
+          # openssl@3 keg's libcrypto.a and headers on darwin-arm64.
+          # PKG_CONFIG_PATH puts that keg first, so libfido2 is compiled
+          # against the OpenSSL it ships with; darwin-amd64 builds its
+          # own OpenSSL and lists that ahead of this. libfido2 1.15.0 did
+          # not compile against OpenSSL 4 at all (EVP_MD_meth_dup is gone
+          # from its headers); 1.17.0 no longer calls it (Yubico/libfido2
+          # 1c1fd88).
           brew install openssl@3 pkg-config cmake
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
 

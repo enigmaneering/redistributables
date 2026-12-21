@@ -37,7 +37,13 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # Version pinning — bump these for updates.  These are the current
 # stable tags as of writing; the check-versions workflow will flag
 # newer releases.
-: "${LIBFIDO2_VERSION:=1.15.0}"
+#
+# libfido2 is held at 1.17.0 or later for its Windows loader.  Yubico's
+# advisory YSA-2026-01 (CVE-2026-40947) covers every release before it:
+# webauthn.dll was opened with a plain LoadLibrary, and 1.17.0 restricts
+# the search to System32 (Yubico/libfido2 1101970).  The Windows
+# archives are built with USE_WINHELLO, so that call is in them.
+: "${LIBFIDO2_VERSION:=1.17.0}"
 : "${LIBCBOR_VERSION:=0.11.0}"
 : "${HIDAPI_VERSION:=hidapi-0.14.0}"
 : "${OPENSSL_VERSION:=3.6.3}"  # Windows-only; mac/linux use their system openssl
@@ -306,8 +312,9 @@ if [[ "$PLATFORM" == windows-* ]]; then
     # 'u_char'".  Held off, libfido2 takes the path v0.0.88 was built
     # on: byte order through ws2_32's htonl/ntohl and its own
     # htole32/htole64.  MINGW64's gcc has no <endian.h> to find, so the
-    # flag changes nothing there today.  libfido2 1.16.0 and 1.17.0
-    # carry the same openbsd-compat.h: moving to either does not lift it.
+    # flag changes nothing there today.  libfido2 1.17.0, which this
+    # script builds now, carries the same openbsd-compat.h: moving to it
+    # does not lift it.
     LIBFIDO2_CFLAGS="-Wno-error -DHAVE_CLOCK_GETTIME=1"
     export PKG_CONFIG_PATH="$OPENSSL_PREFIX/lib/pkgconfig:$BUILD_DIR/libcbor-install-$PLATFORM/lib/pkgconfig"
     cmake ../"libfido2-${LIBFIDO2_VERSION}" \
