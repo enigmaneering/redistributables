@@ -20,13 +20,14 @@ across 8 targets (7 native + WebAssembly).
 | **clang** | the slim pinned toolchain [enigmatic](https://git.enigmaneering.org/enigmatic)'s `e fetch clang` installs: `bin/clang`, `bin/lld`, `bin/llvm-objdump`, the builtin headers — same build, same backends, one commit on every host | [LLVM](https://github.com/llvm/llvm-project) |
 | **clspv** | OpenCL C to Vulkan SPIR-V | [Google](https://github.com/google/clspv) |
 | **SPIRV-LLVM-Translator** | SPIR-V ↔ LLVM IR bridge | [Khronos](https://github.com/KhronosGroup/SPIRV-LLVM-Translator) |
+| **libfido2** | FIDO2/CTAP2 security keys (static libfido2 with libcbor and libcrypto; hidapi on Linux) | [Yubico](https://github.com/Yubico/libfido2) |
 
 **NOTE:** The `spirv-to-dxil` build only uses the `src/microsoft/spirv_to_dxil` code and its NIR / `dxil_compiler`
 dependencies, not the full library.
 
 ## Platforms
 
-All tools except `spirv-to-dxil` and `clang` are provided for:
+All tools except `spirv-to-dxil`, `clang`, `wgpu-native` and `libfido2` are provided for:
 - macOS ARM64 / x86_64
 - Linux x86_64 / ARM64 / RISC-V (riscv64)
 - Windows x86_64 / ARM64
@@ -42,10 +43,20 @@ how they are made for it: `wgpu-native` is built from source with Rust's riscv64
 (`scripts/build-wgpu-native.sh`), since gfx-rs publishes no riscv64 binary, and `libfido2` links the
 target's libcrypto and libudev from Ubuntu's riscv64 multiarch packages.
 
-**NOTE:** `spirv-to-dxil` is only used on Windows or WSL targets, as that's the only places where D3D12 lives.
+**NOTE:** `spirv-to-dxil` is built for Linux and Windows on x86_64 and ARM64 only: it is only used on Windows or
+WSL targets, as that's the only places where D3D12 lives.
 
 **NOTE:** `clang` (the slim toolchain) is built for the seven native platforms and not for WebAssembly: it is a
 compiler that runs on a host, and the WebAssembly LLVM build is a library for running inside one.
+
+**NOTE:** `wgpu-native` and `libfido2` are likewise built for the seven native platforms and not for WebAssembly.
+`wgpu-native` is gfx-rs's own release binary, repackaged, on every platform but `linux-riscv64`.
+
+**NOTE:** what is built here for Linux is built on Ubuntu 24.04 (glibc 2.39). The slim `clang` needs glibc 2.38 or
+newer on all three Linux platforms — the highest glibc symbol version `bin/clang` references, which
+`scripts/package-clang.sh` measures on every build — so it does not start on Ubuntu 22.04 (glibc 2.35) or
+Debian 12 (2.36); the LLVM kit's `bin/clang` is the same binary before stripping. No glibc floor is measured
+for the other archives.
 
 ## The slim clang (`clang-<platform>.tar.gz`)
 
@@ -110,10 +121,21 @@ If any of the licenses change underneath us, a nightly check will alert us to ad
 
 ## Windows Note
 
-Our Windows artifacts are PE/COFF DLLs built via MSYS2 UCRT64 (GCC / MinGW-w64 family), not MSVC — they
-link against ucrtbase.dll (the Universal CRT) and ship with GCC-style .dll.a import libraries rather than
-MSVC .lib files. Consumers need a UCRT-family toolchain (MSYS2, MinGW-w64 UCRT, or clang in UCRT mode);
-plain MSVC can't link them directly due to the CRT coupling and import-lib format differences.
+Our Windows artifacts are MinGW-w64 builds (mostly static `.a` archives), not MSVC, and the two architectures
+do not share a C runtime:
+
+- **x86_64** (`windows-amd64`): the C and C++ code is compiled by MSYS2's MINGW64 GCC, whose C runtime is
+  `msvcrt.dll`. That includes the LLVM family, whose jobs set `msystem: UCRT64` but install and use MINGW64's
+  compiler: the slim clang's executables import `msvcrt.dll` (`scripts/package-clang.sh` lists each tool's
+  imports on every build). Naga is Rust's `x86_64-pc-windows-gnu` target.
+- **ARM64** (`windows-arm64`): UCRT toolchains throughout. LLVM, clang, clspv, SPIRV-LLVM-Translator, libfido2
+  and spirv-to-dxil are built natively in MSYS2's CLANGARM64 environment (the slim clang's executables import
+  `api-ms-win-crt-*`); glslang and SPIRV-Cross are cross-compiled with llvm-mingw's UCRT build, which is also
+  the linker for Naga (Rust's `aarch64-pc-windows-gnullvm` target).
+- **wgpu-native** is the exception on both: `wgpu-windows-*` is gfx-rs's own MSVC build, repackaged.
+
+To link the `.a` archives, use a matching MinGW-w64 toolchain — libmental builds with MSYS2's MINGW64 on
+x86_64 and its CLANGARM64 on ARM64; they are not built for MSVC.
 
 There are so many reasons for this, mostly from interoperability perspectives.
 

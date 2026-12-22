@@ -25,26 +25,32 @@ Complete cross-platform shader compilation toolchain with support for GLSL, HLSL
 
 ## 💻 Supported Platforms
 
-All binaries are provided for the following platforms:
+Eight targets: seven native platforms and WebAssembly. The name in backticks is the `{platform}` part of an asset's file name.
 
-- ✅ macOS ARM64 (Apple Silicon M1/M2/M3/M4)
-- ✅ macOS x86_64 (Intel)
-- ✅ Linux x86_64 (glibc 2.31+)
-- ✅ Linux ARM64 (glibc 2.31+)
-- ✅ Windows x86_64
-- ✅ Windows ARM64
+- ✅ macOS ARM64 (Apple Silicon M1/M2/M3/M4) — `darwin-arm64`
+- ✅ macOS x86_64 (Intel) — `darwin-amd64`
+- ✅ Linux x86_64 — `linux-amd64`
+- ✅ Linux ARM64 — `linux-arm64`
+- ✅ Linux RISC-V (riscv64) — `linux-riscv64`
+- ✅ Windows x86_64 — `windows-amd64`
+- ✅ Windows ARM64 — `windows-arm64`
+- ✅ WebAssembly — `wasm`
+
+Not every tool is built for every target: `clang`, `wgpu` and `libfido2` have no WebAssembly build, and `spirv-to-dxil` is built for Linux x86_64/ARM64 and Windows x86_64/ARM64 only.
+
+**glibc on Linux:** what is built here for Linux is built on Ubuntu 24.04 (glibc 2.39). The slim clang needs glibc 2.38 or newer — the highest glibc symbol version its `bin/clang` references, measured on every build — so it does not start on Ubuntu 22.04 (glibc 2.35) or Debian 12 (2.36); the `llvm` kit's `bin/clang` is the same binary before stripping. No glibc floor is measured for the other archives.
 
 Each tool is packaged separately (every asset is a `.tar.gz`, on Windows too):
 - `glslang-{platform}.tar.gz`
 - `spirv-cross-{platform}.tar.gz`
-- `spirv-to-dxil-{platform}.tar.gz` (Linux x86_64/ARM64 + Windows x86_64/ARM64; macOS and WASM omitted — no D3D12 consumer there)
+- `spirv-to-dxil-{platform}.tar.gz` (Linux x86_64/ARM64 + Windows x86_64/ARM64; macOS and WASM omitted — no D3D12 consumer there; not built for Linux RISC-V)
 - `naga-{platform}.tar.gz`
 - `clspv-{platform}.tar.gz`
-- `llvm-{platform}.tar.gz` (the dev kit: static archives, headers, tools, full source tree; `VERSION` holds the pinned LLVM commit)
-- `clang-{platform}.tar.gz` (the slim pinned toolchain for `e fetch clang`: `bin/clang`, `bin/lld` (+ `ld.lld`/`wasm-ld` symlinks on unix, none on Windows), `bin/llvm-objdump`, `lib/clang/<ver>/include`, `VERSION`, `LICENSES/`; six native platforms, no WASM; statically linked and stripped)
+- `llvm-{platform}.tar.gz` (the dev kit: static archives, headers, tools; no source tree — `VERSION` holds the pinned LLVM commit)
+- `clang-{platform}.tar.gz` (the slim pinned toolchain for `e fetch clang`: `bin/clang`, `bin/lld` (+ `ld.lld`/`wasm-ld` symlinks on unix, none on Windows), `bin/llvm-objdump`, `lib/clang/<ver>/include`, `VERSION`, `LICENSES/`; seven native platforms, no WASM; statically linked apart from the OS's own libraries (glibc on Linux), and stripped)
 - `spirv-llvm-translator-{platform}.tar.gz`
-- `wgpu-{platform}.tar.gz`
-- `libfido2-{platform}.tar.gz` (bundles static libfido2.a + libcbor.a + libcrypto.a + fido/openssl headers; hidapi statically linked on Linux; Windows source-built with MinGW so it links cleanly into MinGW-family consumers)
+- `wgpu-{platform}.tar.gz` (seven native platforms, no WASM; gfx-rs's own release binaries, repackaged — except `linux-riscv64`, which gfx-rs does not publish and is built here from source)
+- `libfido2-{platform}.tar.gz` (seven native platforms, no WASM; bundles static libfido2.a + libcbor.a + libcrypto.a + fido/openssl headers; libhidapi-hidraw.a too on Linux; Windows source-built with MinGW so it links cleanly into MinGW-family consumers)
 
 ## 📝 License
 
@@ -52,4 +58,10 @@ All tools maintain their original licenses. See individual tool directories for 
 
 ## 🪟 Windows Note
 
-Our Windows artifacts are PE/COFF DLLs built via MSYS2 UCRT64 (GCC / MinGW-w64 family), not MSVC — they link against ucrtbase.dll (the Universal CRT) and ship with GCC-style .dll.a import libraries rather than MSVC .lib files. Consumers need a UCRT-family toolchain (MSYS2, MinGW-w64 UCRT, or clang in UCRT mode); plain MSVC can't link them directly due to the CRT coupling and import-lib format differences.
+Our Windows artifacts are MinGW-w64 builds (mostly static `.a` archives), not MSVC, and the two architectures do not share a C runtime:
+
+- `windows-amd64`: the C and C++ code is compiled by MSYS2's MINGW64 GCC, whose C runtime is `msvcrt.dll`; the slim clang's executables import `msvcrt.dll`. Naga is Rust's `x86_64-pc-windows-gnu` target.
+- `windows-arm64`: UCRT toolchains throughout — MSYS2's CLANGARM64 environment for `llvm`, `clang`, `clspv`, `spirv-llvm-translator`, `libfido2` and `spirv-to-dxil` (the slim clang's executables import `api-ms-win-crt-*`), llvm-mingw's UCRT build for `glslang` and `spirv-cross` and for linking `naga` (Rust's `aarch64-pc-windows-gnullvm` target).
+- `wgpu-windows-*` is the exception on both: gfx-rs's own MSVC build, repackaged.
+
+To link the `.a` archives, use a matching MinGW-w64 toolchain — MSYS2's MINGW64 on x86_64, its CLANGARM64 on ARM64; they are not built for MSVC.
