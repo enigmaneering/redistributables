@@ -19,8 +19,8 @@ name: Check Pinned Versions
 # moving the pin therefore says "seen, staying", and the check is silent
 # until the next tag.
 #
-# Not covered: the script's other pins. check-versions.yml still records
-# upstream's latest libcbor, hidapi and OpenSSL in CURRENT_VERSIONS.txt.
+# Not covered: the script's other pins, libcbor, hidapi and OpenSSL.
+# Nothing watches them; check-versions.yml no longer asks about them.
 
 on:
   schedule:

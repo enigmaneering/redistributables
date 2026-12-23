@@ -1,15 +1,14 @@
-# Tracked nightly by check-versions.yml, which rewrites this whole file when
-# one of them moves (keep the KEY=VALUE lines; comments are carried through
-# by the rewrite only where it reproduces them):
+# Upstream's latest glslang, SPIRV-Cross, wgpu-native and wgpu (Naga), asked
+# nightly by check-versions.yml. When one moves up it edits that line and
+# UPDATED at the foot of this file, commits and, unless a build-failing
+# issue is open, dispatches a release build; build-release.yml's license
+# gate hashes the LICENSE files at these four tags. One KEY=value line
+# each: a value that is not a version, or a step down upstream, stops the
+# nightly and is left to a person.
 GLSLANG=16.7.0
 SPIRV_CROSS=vulkan-sdk-1.4.370.0
 WGPU=v29.0.1.1
 NAGA=v31.0.1
-SPIRV_TRANSLATOR=v23.1.4
-LIBFIDO2=
-LIBCBOR=0.15.2
-HIDAPI=hidapi-0.16.0
-OPENSSL=3.5.10
 # Hand-maintained pins — NOT tracked by the nightly check. The LLVM family
 # (llvm-*, clang-*, clspv-*, spirv-llvm-translator-*) builds from clspv's
 # pinned commit and from the LLVM commit that clspv's deps.json names AT that

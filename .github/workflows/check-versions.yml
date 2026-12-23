@@ -1,201 +1,370 @@
 name: Check for New Versions
 
+# Four upstream versions are followed here: glslang, SPIRV-Cross,
+# wgpu-native and wgpu (Naga). CURRENT_VERSIONS.txt holds them, and
+# build-release.yml's verify-licenses job hashes the LICENSE files at
+# those four tags. When one moves up, this workflow edits its line in
+# that file, commits and, unless a build-failing issue is open, dispatches
+# build-release.yml: that run builds the new version and, when green,
+# publishes the next release by itself.
+#
+# Until this version, a question that got no answer left an empty string,
+# and an empty string counted as a new version. Besides libfido2's blank,
+# which stood from July, blanks were committed on four nights and three
+# releases came of them (v0.0.47, v0.0.48, v0.0.75). Four more values were
+# compared that nothing reads (the translator's release tag, libcbor,
+# hidapi, OpenSSL): a move in one of those was committed and, with no
+# build-failing issue open, dispatched a release build that the move did
+# not change. Their lines left CURRENT_VERSIONS.txt in the same commit as
+# this version, so the two go back together or not at all: the workflow
+# of before, on the file of now, reads four blanks as four new versions.
+#
+# Now: a question that gets no answer, or an answer that is not a version
+# of the thing asked about, ends the run red and nothing is recorded. A
+# value only moves up; a step down is left to a person. Upstream's text
+# reaches the scripts through env and never as script text. The job that
+# asks holds a read-only token; the job that can push and dispatch runs
+# only when a value moved.
+#
+# Not followed here: the LLVM family (hand pins in CURRENT_VERSIONS.txt),
+# Mesa (a pin in its build script), and the FIDO2 stack (pins in
+# scripts/build-libfido2.sh, of which check-pinned-versions.yml watches
+# libfido2).
+
 on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
+    inputs:
+      stand_in:
+        description: "Test only: KEY=value in place of upstream's answer for GLSLANG, SPIRV_CROSS, WGPU or NAGA. Nothing is committed or dispatched."
+        required: false
+        default: ""
+        type: string
 
-permissions:
-  contents: write
-  actions: write
-  issues: read
+# Each job names what it needs.
+permissions: {}
+
+# One run at a time, and one waiting: a run queued behind those two takes
+# the waiting one's place, which is cancelled. A run that waited reads
+# main afresh when its turn comes, so it finds what the run before it
+# recorded.
+concurrency:
+  group: check-versions
+  cancel-in-progress: false
+
+env:
+  # What a version of each looks like. An answer of another shape is not
+  # followed: glslang keeps a rolling main-tot release that is not marked
+  # as a prerelease, and gfx-rs/wgpu once published wgpu-v23.0.1.
+  SHAPE_GLSLANG: '^[0-9]+\.[0-9]+\.[0-9]+$'
+  SHAPE_SPIRV_CROSS: '^vulkan-sdk-[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+  SHAPE_WGPU: '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
+  SHAPE_NAGA: '^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 jobs:
-  check-versions:
-    name: Check for Updates
-    runs-on: ubuntu-latest
+  ask:
+    name: Ask upstream and compare
+    # Named, not ubuntu-latest: the comparison below uses sort -V and was
+    # tried with GNU coreutils, and ubuntu-latest is Ubuntu 26.04, whose
+    # coreutils are the Rust ones.
+    runs-on: ubuntu-24.04
+    # A step that runs out of its own time fails, which turns the run red.
+    # The job's limit is above the sum of its steps' limits, a backstop
+    # only: a job stopped by its own limit is cancelled, not failed.
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      moved: ${{ steps.compare.outputs.moved }}
+      changes: ${{ steps.compare.outputs.changes }}
+      head: ${{ steps.compare.outputs.head }}
+      glslang: ${{ steps.ask.outputs.glslang }}
+      spirv_cross: ${{ steps.ask.outputs.spirv_cross }}
+      wgpu: ${{ steps.ask.outputs.wgpu }}
+      naga: ${{ steps.ask.outputs.naga }}
 
     steps:
+      # main as it is now, not the commit the run was created at: a run
+      # that waited, or a re-run, must compare with the present file.
       - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          ref: main
+          persist-credentials: false
 
-      - name: Query for latest versions
-        id: versions
+      - name: Ask upstream
+        id: ask
+        shell: bash
+        # Four questions, each at worst three tries of 60 seconds with
+        # pauses of 15 and 30: 15 minutes, and room.
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAND_IN: ${{ inputs.stand_in }}
         run: |
-          echo "Checking upstream releases..."
+          set -euo pipefail
+          STAND_IN=${STAND_IN:-}
+          bash --version | sed -n 1p
+          sort --version | sed -n 1p
+          gh --version | sed -n 1p
 
-          GLSLANG=$(curl -s https://api.github.com/repos/KhronosGroup/glslang/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "glslang=$GLSLANG" >> $GITHUB_OUTPUT
-          echo "glslang: $GLSLANG"
-
-          SPIRV_CROSS=$(curl -s https://api.github.com/repos/KhronosGroup/SPIRV-Cross/tags | grep '"name"' | grep 'vulkan-sdk-' | head -1 | sed -E 's/.*"name": "([^"]+)".*/\1/')
-          echo "spirv_cross=$SPIRV_CROSS" >> $GITHUB_OUTPUT
-          echo "SPIRV-Cross: $SPIRV_CROSS"
-
-          WGPU=$(curl -s https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "wgpu=$WGPU" >> $GITHUB_OUTPUT
-          echo "wgpu-native: $WGPU"
-
-          NAGA=$(curl -s https://api.github.com/repos/gfx-rs/wgpu/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "naga=$NAGA" >> $GITHUB_OUTPUT
-          echo "Naga/wgpu: $NAGA"
-
-          # LLVM and clspv are NOT tracked: the LLVM family builds from the
-          # hand-maintained CLSPV_SHA / LLVM_SHA pins in CURRENT_VERSIONS.txt
-          # (read by build-release.yml's determine-shas). Tracking the
-          # latest llvmorg release tag and clspv's main HEAD here described
-          # a tree nobody built and rewrote the file with it nightly.
-
-          SPIRV_TRANSLATOR=$(curl -s https://api.github.com/repos/KhronosGroup/SPIRV-LLVM-Translator/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "spirv_translator=$SPIRV_TRANSLATOR" >> $GITHUB_OUTPUT
-          echo "SPIRV-LLVM-Translator: $SPIRV_TRANSLATOR"
-
-          # FIDO2 stack — libcbor + hidapi + OpenSSL.  These are bundled
-          # inside the libfido2-<platform>.tar.gz artifact (see
-          # scripts/build-libfido2.sh).  hidapi's tag pattern is
-          # `hidapi-X.Y.Z`, not `vX.Y.Z`, so we scrape tag_name verbatim.
-          #
-          # libfido2 itself is not asked about here.  Yubico publishes
-          # tags and no GitHub releases, so releases/latest answered 404,
-          # the tag came back empty and CURRENT_VERSIONS.txt said
-          # LIBFIDO2= from 4 July 2026.  check-pinned-versions.yml
-          # compares upstream's tags with the version the script builds
-          # and opens an issue when there is a newer one.
-          LIBCBOR=$(curl -s https://api.github.com/repos/PJK/libcbor/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "v?([^"]+)".*/\1/')
-          echo "libcbor=$LIBCBOR" >> $GITHUB_OUTPUT
-          echo "libcbor: $LIBCBOR"
-
-          HIDAPI=$(curl -s https://api.github.com/repos/libusb/hidapi/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          echo "hidapi=$HIDAPI" >> $GITHUB_OUTPUT
-          echo "hidapi: $HIDAPI"
-
-          # OpenSSL ships many release channels — filter to stable 3.x
-          # (skip 4.x preview + LTS variants that would churn the release
-          # cadence).  The check-versions job is best-effort here; the
-          # Windows FIDO2 build still pins the exact version internally.
-          OPENSSL=$(curl -s https://api.github.com/repos/openssl/openssl/releases | \
-                    grep '"tag_name"' | \
-                    sed -E 's/.*"tag_name": "openssl-([^"]+)".*/\1/' | \
-                    grep -E '^3\.[0-9]+\.[0-9]+$' | head -1)
-          echo "openssl=$OPENSSL" >> $GITHUB_OUTPUT
-          echo "openssl: $OPENSSL"
-
-      - name: Check current versions
-        id: check
-        run: |
-          if [ ! -f CURRENT_VERSIONS.txt ]; then
-            echo "No CURRENT_VERSIONS.txt found, creating initial version"
-            echo "needs_release=true" >> $GITHUB_OUTPUT
-          else
-            CURRENT_GLSLANG=$(grep "GLSLANG=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_SPIRV_CROSS=$(grep "SPIRV_CROSS=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_WGPU=$(grep "WGPU=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_NAGA=$(grep "NAGA=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_SPIRV_TRANSLATOR=$(grep "SPIRV_TRANSLATOR=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_LIBCBOR=$(grep "LIBCBOR=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_HIDAPI=$(grep "HIDAPI=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-            CURRENT_OPENSSL=$(grep "OPENSSL=" CURRENT_VERSIONS.txt | cut -d'=' -f2 || echo "")
-
-            echo "Current versions:"
-            echo "  glslang: $CURRENT_GLSLANG -> ${{ steps.versions.outputs.glslang }}"
-            echo "  SPIRV-Cross: $CURRENT_SPIRV_CROSS -> ${{ steps.versions.outputs.spirv_cross }}"
-            echo "  wgpu-native: $CURRENT_WGPU -> ${{ steps.versions.outputs.wgpu }}"
-            echo "  Naga: $CURRENT_NAGA -> ${{ steps.versions.outputs.naga }}"
-            echo "  SPIRV-LLVM-Translator: $CURRENT_SPIRV_TRANSLATOR -> ${{ steps.versions.outputs.spirv_translator }}"
-            echo "  LLVM / clspv: pinned in CURRENT_VERSIONS.txt (not tracked)"
-            echo "  libcbor: $CURRENT_LIBCBOR -> ${{ steps.versions.outputs.libcbor }}"
-            echo "  hidapi: $CURRENT_HIDAPI -> ${{ steps.versions.outputs.hidapi }}"
-            echo "  OpenSSL: $CURRENT_OPENSSL -> ${{ steps.versions.outputs.openssl }}"
-
-            if [ "$CURRENT_GLSLANG" != "${{ steps.versions.outputs.glslang }}" ] || \
-               [ "$CURRENT_SPIRV_CROSS" != "${{ steps.versions.outputs.spirv_cross }}" ] || \
-               [ "$CURRENT_WGPU" != "${{ steps.versions.outputs.wgpu }}" ] || \
-               [ "$CURRENT_NAGA" != "${{ steps.versions.outputs.naga }}" ] || \
-               [ "$CURRENT_SPIRV_TRANSLATOR" != "${{ steps.versions.outputs.spirv_translator }}" ] || \
-               [ "$CURRENT_LIBCBOR" != "${{ steps.versions.outputs.libcbor }}" ] || \
-               [ "$CURRENT_HIDAPI" != "${{ steps.versions.outputs.hidapi }}" ] || \
-               [ "$CURRENT_OPENSSL" != "${{ steps.versions.outputs.openssl }}" ]; then
-              echo "New versions detected!"
-              echo "needs_release=true" >> $GITHUB_OUTPUT
-            else
-              echo "All versions up to date"
-              echo "needs_release=false" >> $GITHUB_OUTPUT
-            fi
-          fi
-
-      - name: Update versions file
-        if: steps.check.outputs.needs_release == 'true'
-        run: |
-          # The LLVM-family pins are hand-maintained (see the file's own
-          # comment): carry them through the rewrite unchanged, and refuse
-          # to rewrite at all if they are missing — a rewrite that dropped
-          # them would make build-release's determine-shas fail on an empty
-          # CLSPV_SHA, silently, the next time anything was released.
-          CLSPV_SHA=$(sed -n 's/^CLSPV_SHA=//p' CURRENT_VERSIONS.txt | tr -d '\r ')
-          LLVM_SHA=$(sed -n 's/^LLVM_SHA=//p' CURRENT_VERSIONS.txt | tr -d '\r ')
-          TRANSLATOR_SHA=$(sed -n 's/^TRANSLATOR_SHA=//p' CURRENT_VERSIONS.txt | tr -d '\r ')
-          LLVM_VERSION=$(sed -n 's/^LLVM_VERSION=//p' CURRENT_VERSIONS.txt | tr -d '\r ')
-          if [ -z "$CLSPV_SHA" ] || [ -z "$LLVM_SHA" ] || [ -z "$LLVM_VERSION" ] || [ -z "$TRANSLATOR_SHA" ]; then
-            echo "::error::CURRENT_VERSIONS.txt lacks CLSPV_SHA / LLVM_SHA / LLVM_VERSION / TRANSLATOR_SHA — refusing to rewrite it"
+          if [ -n "$STAND_IN" ] && ! [[ $STAND_IN =~ ^(GLSLANG|SPIRV_CROSS|WGPU|NAGA)=.*$ ]]; then
+            echo "::error::stand_in must look like NAGA=v99.0.0"
             exit 1
           fi
-          cat > CURRENT_VERSIONS.txt << EOF
-          # Tracked nightly by check-versions.yml, which rewrites this whole file when
-          # one of them moves (keep the KEY=VALUE lines; comments are carried through
-          # by the rewrite only where it reproduces them):
-          GLSLANG=${{ steps.versions.outputs.glslang }}
-          SPIRV_CROSS=${{ steps.versions.outputs.spirv_cross }}
-          WGPU=${{ steps.versions.outputs.wgpu }}
-          NAGA=${{ steps.versions.outputs.naga }}
-          SPIRV_TRANSLATOR=${{ steps.versions.outputs.spirv_translator }}
-          LIBCBOR=${{ steps.versions.outputs.libcbor }}
-          HIDAPI=${{ steps.versions.outputs.hidapi }}
-          OPENSSL=${{ steps.versions.outputs.openssl }}
-          # Hand-maintained pins — NOT tracked by the nightly check. The LLVM family
-          # (llvm-*, clang-*, clspv-*, spirv-llvm-translator-*) builds from clspv's
-          # pinned commit and from the LLVM commit that clspv's deps.json names AT that
-          # commit; build-release.yml's determine-shas job reads CLSPV_SHA here, resolves
-          # LLVM from deps.json and refuses to build if LLVM_SHA below disagrees, so a
-          # half-edited bump fails before anything compiles. CLSPV_SHA is held at the
-          # last commit whose libclc accepted our LLVM_DEFAULT_TARGET_TRIPLE=clspv--
-          # trick (upstream churned that CMake API after 2026-05-08). A bump is a
-          # deliberate edit of these three lines, a release, and — downstream — a full
-          # regeneration of enigmatic's consumers under the new clang (stdsyn's drift
-          # gate holds every committed kernel to this exact compiler).
-          CLSPV_SHA=$CLSPV_SHA
-          LLVM_SHA=$LLVM_SHA
-          # TRANSLATOR_SHA: SPIRV-LLVM-Translator's main commit of the same day as LLVM_SHA
-          # (it tracks LLVM main in lockstep); moves with LLVM_SHA, never on its own.
-          TRANSLATOR_SHA=$TRANSLATOR_SHA
-          LLVM_VERSION=$LLVM_VERSION
-          UPDATED=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-          EOF
 
-      - name: Commit version changes
-        if: steps.check.outputs.needs_release == 'true'
+          # ask KEY PATH FILTER: leaves the answer in ANSWER, or ends the step.
+          # The questions: the latest release of glslang, wgpu-native and
+          # wgpu, and for SPIRV-Cross the first tag on page one of its tags
+          # whose name contains vulkan-sdk-.
+          ask() {
+            local key=$1 path=$2 filter=$3 shape_var=SHAPE_$1 try rc
+            local shape=${!shape_var}
+            ANSWER=
+            if [ "${STAND_IN%%=*}" = "$key" ]; then
+              ANSWER=${STAND_IN#*=}
+              echo "$key: stand-in given by hand, upstream not asked"
+            else
+              for try in 1 2 3; do
+                rc=0
+                ANSWER=$(timeout 60 gh api "$path" --jq "$filter" 2>"$RUNNER_TEMP/gh.err") || rc=$?
+                if [ "$rc" = 0 ]; then
+                  break
+                fi
+                # What gh said, with anything that could pass for a
+                # workflow command taken out. 124 is the 60 seconds.
+                echo "$key: try $try ended with $rc"
+                tr -c 'A-Za-z0-9 ._()\n-' '?' < "$RUNNER_TEMP/gh.err"
+                if [ "$try" = 3 ]; then
+                  echo "::error::$key: no answer from $path in three tries. Nothing is recorded or released."
+                  exit 1
+                fi
+                sleep $((try * 15))
+              done
+            fi
+            if ! [[ $ANSWER =~ $shape ]]; then
+              echo "::error::$key: the answer is not a version of it. Nothing is recorded or released. The answer, with other characters shown as ?, follows."
+              printf '%s\n' "${ANSWER:0:80}" | tr -c 'A-Za-z0-9._\n-' '?'
+              exit 1
+            fi
+            echo "$key: $ANSWER"
+          }
+
+          ask GLSLANG repos/KhronosGroup/glslang/releases/latest .tag_name
+          echo "glslang=$ANSWER" >> "$GITHUB_OUTPUT"
+          ask SPIRV_CROSS repos/KhronosGroup/SPIRV-Cross/tags '[.[].name | select(contains("vulkan-sdk-"))] | first'
+          echo "spirv_cross=$ANSWER" >> "$GITHUB_OUTPUT"
+          ask WGPU repos/gfx-rs/wgpu-native/releases/latest .tag_name
+          echo "wgpu=$ANSWER" >> "$GITHUB_OUTPUT"
+          ask NAGA repos/gfx-rs/wgpu/releases/latest .tag_name
+          echo "naga=$ANSWER" >> "$GITHUB_OUTPUT"
+
+      - name: Compare with CURRENT_VERSIONS.txt
+        id: compare
+        shell: bash
+        timeout-minutes: 5
+        env:
+          NEW_GLSLANG: ${{ steps.ask.outputs.glslang }}
+          NEW_SPIRV_CROSS: ${{ steps.ask.outputs.spirv_cross }}
+          NEW_WGPU: ${{ steps.ask.outputs.wgpu }}
+          NEW_NAGA: ${{ steps.ask.outputs.naga }}
         run: |
+          set -euo pipefail
+          file=CURRENT_VERSIONS.txt
+          if [ ! -f "$file" ]; then
+            echo "::error::$file is missing. Nothing is recorded or released."
+            exit 1
+          fi
+
+          moved=false
+          changes=
+          table=
+          for key in GLSLANG SPIRV_CROSS WGPU NAGA; do
+            new_var=NEW_$key
+            shape_var=SHAPE_$key
+            new=${!new_var}
+            shape=${!shape_var}
+            if ! [[ $new =~ $shape ]]; then
+              echo "::error::$key: no answer reached the comparison. Nothing is recorded or released."
+              exit 1
+            fi
+            # The file's side gets the same test as upstream's: one line,
+            # holding a version.
+            if [ "$(grep -c "^$key=" "$file")" != 1 ]; then
+              echo "::error::$file must hold exactly one $key= line. Nothing is recorded or released."
+              exit 1
+            fi
+            old=$(sed -n "s/^$key=//p" "$file" | tr -d '\r ')
+            if ! [[ $old =~ $shape ]]; then
+              echo "::error::$file: the $key= line does not hold a version of it, which is a person's edit. Nothing is recorded or released. The value, with other characters shown as ?, follows."
+              printf '%s\n' "${old:0:80}" | tr -c 'A-Za-z0-9._\n-' '?'
+              exit 1
+            fi
+            if [ "$new" = "$old" ]; then
+              echo "$key: $old (unchanged)"
+              table+="| $key | $old | unchanged |"$'\n'
+            elif [ "$(printf '%s\n%s\n' "$new" "$old" | sort -V | sed -n 1p)" = "$old" ]; then
+              echo "$key: $old -> $new"
+              table+="| $key | $old | $new |"$'\n'
+              moved=true
+              changes+="$key $old -> $new; "
+            else
+              echo "::error::$key: upstream's latest is $new, below the $old recorded here. Nothing is recorded or released. If upstream has marked an older line as its latest, this clears with their next release; if $old was withdrawn, set $key=$new in $file by hand."
+              exit 1
+            fi
+          done
+
+          # The commit this file was read at: record starts from it.
+          head=$(git rev-parse HEAD)
+          if ! [[ $head =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not name the commit that was compared. Nothing is recorded or released."
+            exit 1
+          fi
+          {
+            echo "moved=$moved"
+            echo "changes=$changes"
+            echo "head=$head"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "| Tool | Recorded | Upstream's latest |"
+            echo "|------|----------|-------------------|"
+            printf '%s' "$table"
+            echo
+            if [ "$moved" = true ]; then
+              echo "Moved: $changes"
+            else
+              echo "Nothing moved."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  record:
+    name: Record and release
+    needs: ask
+    # Written by event, so that a scheduled run does not depend on how a
+    # missing input reads. A stand-in never records, and neither does a
+    # run started from another branch.
+    if: needs.ask.outputs.moved == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.stand_in == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: write
+      issues: read
+
+    steps:
+      # The commit whose file was compared. The push below goes through
+      # only while main still ends there.
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          ref: ${{ needs.ask.outputs.head }}
+
+      - name: Edit CURRENT_VERSIONS.txt
+        shell: bash
+        timeout-minutes: 5
+        env:
+          GLSLANG: ${{ needs.ask.outputs.glslang }}
+          SPIRV_CROSS: ${{ needs.ask.outputs.spirv_cross }}
+          WGPU: ${{ needs.ask.outputs.wgpu }}
+          NAGA: ${{ needs.ask.outputs.naga }}
+        run: |
+          set -euo pipefail
+          file=CURRENT_VERSIONS.txt
+          cp "$file" "$RUNNER_TEMP/before"
+
+          # Tested again where main is written: four versions, and one line
+          # for each of the five that change.
+          for key in GLSLANG SPIRV_CROSS WGPU NAGA; do
+            shape_var=SHAPE_$key
+            value=${!key}
+            if ! [[ $value =~ ${!shape_var} ]]; then
+              echo "::error::$key: the value handed to this job is not a version of it. Nothing is committed."
+              exit 1
+            fi
+          done
+          for key in GLSLANG SPIRV_CROSS WGPU NAGA UPDATED; do
+            if [ "$(grep -c "^$key=" "$file")" != 1 ]; then
+              echo "::error::$file must hold exactly one $key= line. Nothing is committed."
+              exit 1
+            fi
+          done
+
+          # In place: every other line of the file, the hand pins and the
+          # comments among them, stays as a person left it.
+          for key in GLSLANG SPIRV_CROSS WGPU NAGA; do
+            sed -i "s/^$key=.*/$key=${!key}/" "$file"
+          done
+          sed -i "s/^UPDATED=.*/UPDATED=$(date -u +'%Y-%m-%d %H:%M:%S UTC')/" "$file"
+
+          ours='^(GLSLANG|SPIRV_CROSS|WGPU|NAGA|UPDATED)='
+          if ! diff <(grep -aEv "$ours" "$RUNNER_TEMP/before") <(grep -aEv "$ours" "$file"); then
+            echo "::error::the edit changed a line that is not its own. Nothing is committed."
+            exit 1
+          fi
+          for key in GLSLANG SPIRV_CROSS WGPU NAGA; do
+            if [ "$(sed -n "s/^$key=//p" "$file")" != "${!key}" ]; then
+              echo "::error::$key does not read back from $file. Nothing is committed."
+              exit 1
+            fi
+          done
+          git diff -- "$file"
+
+      - name: Commit and push
+        id: push
+        shell: bash
+        timeout-minutes: 5
+        env:
+          CHANGES: ${{ needs.ask.outputs.changes }}
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add CURRENT_VERSIONS.txt
-          git commit -m "Update dependency versions
+          # The last line names this run and attempt, so no two runs make the
+          # same commit: a second run recording the same move in the same
+          # second would otherwise push a commit that is already there, be
+          # told all is well, and dispatch a second release.
+          {
+            echo "Update dependency versions"
+            echo
+            printf '%s\n' "$CHANGES" | tr ';' '\n' | sed 's/^ *//; /^$/d; s/^/- /'
+            echo
+            echo "Recorded by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)."
+          } > "$RUNNER_TEMP/message"
+          git commit -F "$RUNNER_TEMP/message" -- CURRENT_VERSIONS.txt
+          sha=$(git rev-parse HEAD)
+          # The push and the question after it each have a limit, together
+          # inside the step's five minutes: a push that never returns is
+          # ended and asked about like one that is reported as failed.
+          if ! timeout 120 git push origin HEAD:refs/heads/main; then
+            # The server can take a push and the client still be told it
+            # failed: ask where main ends before saying what reached it.
+            # ls-remote's pattern matches the end of a ref's name, so awk
+            # takes the line of refs/heads/main itself.
+            tip=$(timeout 60 git ls-remote origin refs/heads/main | awk '$2 == "refs/heads/main" { print $1 }') || tip=
+            if [ "$tip" = "$sha" ]; then
+              echo "The push was reported as failed, but main ends at this commit: going on."
+            elif [ -n "$tip" ]; then
+              echo "::error::The push failed and main does not end at $sha, the commit this step made: most likely main has moved since the comparison and the push was refused. Start the workflow again; a re-run of this job would use the old comparison. If the new run finds nothing moved, look for $sha on main and, if it is there, dispatch build-release.yml by hand."
+              exit 1
+            else
+              echo "::error::The push failed and main could not be read afterwards. Look at main: if it does not hold $sha, the commit this step made, start the workflow again; if it does, dispatch build-release.yml by hand. A re-run of this job would use the old comparison."
+              exit 1
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-          - glslang: ${{ steps.versions.outputs.glslang }}
-          - SPIRV-Cross: ${{ steps.versions.outputs.spirv_cross }}
-          - wgpu-native: ${{ steps.versions.outputs.wgpu }}
-          - Naga: ${{ steps.versions.outputs.naga }}
-          - SPIRV-LLVM-Translator: ${{ steps.versions.outputs.spirv_translator }}
-          - LLVM / clspv: pinned (unchanged)"
-          git push
-
-      # Skip auto-dispatch when a build-failing issue is open.  The
-      # build-release workflow's notify-failure job opens this issue
-      # (and comments on it for repeat failures); closing the issue
-      # re-enables auto-dispatch.  Manual workflow_dispatch from the
-      # Actions tab always works regardless of this gate.
+      # Skip the dispatch when a build-failing issue is open. The
+      # build-release workflow's notify-failure job opens that issue (and
+      # comments on it for repeat failures); the move stays recorded, and
+      # the release is a person's dispatch once the issue is closed.
       - name: Check for open build-failing issue
         id: failing
-        if: steps.check.outputs.needs_release == 'true'
         uses: actions/github-script@v7
+        timeout-minutes: 5
         with:
+          retries: 3
           script: |
             const issues = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
@@ -210,9 +379,13 @@ jobs:
               core.warning(`Auto-dispatch skipped: build-failing issue #${issues.data[0].number} is open.`);
             }
 
+      # Sent once, with no retry: a dispatch that was accepted and then
+      # sent again would start a second release run.
       - name: Trigger release workflow
-        if: steps.check.outputs.needs_release == 'true' && steps.failing.outputs.blocked != 'true'
+        id: dispatch
+        if: steps.failing.outputs.blocked != 'true'
         uses: actions/github-script@v7
+        timeout-minutes: 5
         with:
           script: |
             await github.rest.actions.createWorkflowDispatch({
@@ -225,22 +398,24 @@ jobs:
               }
             });
 
-      - name: Summary
+      - name: Say what was done
+        if: always() && steps.push.outputs.sha != ''
+        shell: bash
+        timeout-minutes: 5
+        env:
+          SHA: ${{ steps.push.outputs.sha }}
+          BLOCKED: ${{ steps.failing.outputs.blocked }}
+          DISPATCH: ${{ steps.dispatch.outcome }}
         run: |
-          echo "## Dependency Versions" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Tool | Version |" >> $GITHUB_STEP_SUMMARY
-          echo "|------|---------|" >> $GITHUB_STEP_SUMMARY
-          echo "| glslang | ${{ steps.versions.outputs.glslang }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| SPIRV-Cross | ${{ steps.versions.outputs.spirv_cross }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| wgpu-native | ${{ steps.versions.outputs.wgpu }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Naga | ${{ steps.versions.outputs.naga }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| LLVM | pinned — see CURRENT_VERSIONS.txt (LLVM_SHA) |" >> $GITHUB_STEP_SUMMARY
-          echo "| SPIRV-LLVM-Translator | ${{ steps.versions.outputs.spirv_translator }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| clspv | pinned — see CURRENT_VERSIONS.txt (CLSPV_SHA) |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ "${{ steps.check.outputs.needs_release }}" = "true" ]; then
-            echo "🚀 **Release triggered** — new versions detected" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          mark=
+          if [ "$BLOCKED" = true ]; then
+            line="Recorded as $SHA. No release build was dispatched: a build-failing issue is open."
+          elif [ "$BLOCKED" = false ] && [ "$DISPATCH" = success ]; then
+            line="Recorded as $SHA. build-release.yml was dispatched."
           else
-            echo "✅ All dependencies up to date" >> $GITHUB_STEP_SUMMARY
+            mark="::error::"
+            line="Recorded as $SHA, and the dispatch of build-release.yml did not complete. Look for a build-release run on that commit; if there is none, dispatch it by hand. Re-running this job will not do it."
           fi
+          echo "$mark$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
