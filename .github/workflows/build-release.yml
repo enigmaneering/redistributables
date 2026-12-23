@@ -248,7 +248,7 @@ jobs:
           # the Linux legs Ubuntu's libssl-dev with its Debian copyright
           # file: neither follows this tag, and this job reads neither
           # text. In v0.0.90 the keg's file had the bytes hashed here.
-          git clone --depth 1 --branch openssl-3.6.3 https://github.com/openssl/openssl.git openssl
+          git clone --depth 1 --branch openssl-3.5.10 https://github.com/openssl/openssl.git openssl
           # Mesa: only the spirv-to-dxil carve-out lands in our packages,
           # but the umbrella license text is what consumers reference.
           # Pin to the same release tag the build script uses so a Mesa

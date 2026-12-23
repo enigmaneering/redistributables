@@ -41,7 +41,7 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # reads the four lines below each night, compares each with upstream's
 # release tags and opens an issue when there is a newer one: keep the
 # lines' shape.  OpenSSL is compared with the newest tag of its own
-# line (3.6.x for 3.6.3), and a newer line is reported once.
+# line (3.5.x for 3.5.10), and a newer line is reported once.
 # build-release.yml's verify-licenses job clones these four tags by
 # name: a pin moves together with that tag and, where the license text
 # changed, its hash.
@@ -57,7 +57,15 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # OpenSSL at this version is built from source by the Windows legs and by
 # darwin-amd64; darwin-arm64 bundles Homebrew's openssl@3 and the Linux
 # legs Ubuntu's libssl-dev, at whatever version those are.
-: "${OPENSSL_VERSION:=3.6.3}"
+#
+# The pin is on 3.5, OpenSSL's long-term-support line, supported until
+# 8 April 2030.  It was on 3.6 until December 2026, a line whose support
+# had ended on 1 November 2026.  The two newer lines supported then end
+# before 3.5 does, 4.0 on 14 May 2027 and 4.1 on 23 November 2027; the
+# next long-term-support line, 4.2, is planned for April 2027
+# (https://openssl-corporation.org/lifecycle.html).  3.5 defines no
+# mingwarm64 Configure target: the Windows section below hands it one.
+: "${OPENSSL_VERSION:=3.5.10}"
 
 # Detect platform.
 #
@@ -126,8 +134,10 @@ mkdir -p "$OUT/lib" "$OUT/include" "$OUT/LICENSES"
 #                  llvm-ar, llvm-ranlib on PATH); the case block below says
 #                  why it is no longer an llvm-mingw cross-compile
 #
-# OpenSSL 3.6.3 has native mingw64 + mingwarm64 Configure targets, so
-# both architectures get real static builds — no wrapper hacks.
+# OpenSSL has a Configure target for each: mingw64, and from 3.6.0 on
+# mingwarm64.  Both architectures get real static builds — no wrapper
+# hacks.  The 3.5 line pinned above lacks mingwarm64; step 1 below hands
+# Configure the definition OpenSSL 3.6 has.
 if [[ "$PLATFORM" == windows-* ]]; then
     # Normalize every path we'll hand to OpenSSL / CMake into POSIX form.
     # The workflow passes BUILD_DIR / OUTPUT_DIR as "D:\a\_temp/build" — a
@@ -228,6 +238,37 @@ if [[ "$PLATFORM" == windows-* ]]; then
             "AR=$AR_HOST"
             "RANLIB=$RANLIB_HOST"
         )
+    fi
+    # OpenSSL defines the mingwarm64 target itself from 3.6.0 on
+    # (openssl/openssl 9da1a9c30e, which adds it to
+    # Configurations/10-main.conf and touches no other file).  3.5.10
+    # has no such target, and Configure stops there with its usage
+    # text.  A tree without the target is handed 3.6's definition
+    # through --config, and its sources stay as released; MSYS2 built
+    # its own CLANGARM64 package of OpenSSL 3.5.4 with the same lines,
+    # as a patch.  A tree that has the target must not be handed them:
+    # Configure refuses a --config file that defines a target it knows.
+    if [ "$OPENSSL_TARGET" = "mingwarm64" ] \
+        && ! grep -qsE '^[[:space:]]*"mingwarm64"[[:space:]]*=>' \
+            "$BUILD_DIR/$OPENSSL_SRC_DIR"/Configurations/*.conf; then
+        OPENSSL_TARGET_CONF="$BUILD_DIR/openssl-mingwarm64.conf"
+        cat > "$OPENSSL_TARGET_CONF" <<'EOF'
+my %targets = (
+    "mingwarm64" => {
+        inherit_from     => [ "mingw-common" ],
+        cflags           => "",
+        sys_id           => "MINGWARM64",
+        bn_ops           => add("SIXTY_FOUR_BIT"),
+        asm_arch         => 'aarch64',
+        uplink_arch      => 'armv8',
+        perlasm_scheme   => "win64",
+        shared_rcflag    => "",
+        multilib         => "-arm64",
+    },
+);
+EOF
+        echo "OpenSSL ${OPENSSL_VERSION} defines no mingwarm64 target: handing Configure $OPENSSL_TARGET_CONF"
+        OPENSSL_CONFIGURE+=("--config=$OPENSSL_TARGET_CONF")
     fi
     echo "Configuring OpenSSL: ${OPENSSL_CONFIGURE[*]}"
     "$PERL_BIN" "$BUILD_DIR/$OPENSSL_SRC_DIR/Configure" "${OPENSSL_CONFIGURE[@]}"
