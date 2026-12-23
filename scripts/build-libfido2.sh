@@ -52,7 +52,27 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # the search to System32 (Yubico/libfido2 1101970).  The Windows
 # archives are built with USE_WINHELLO, so that call is in them.
 : "${LIBFIDO2_VERSION:=1.17.0}"
-: "${LIBCBOR_VERSION:=0.11.0}"
+# libcbor is held at 0.14.1 while libfido2 is 1.17.0.  From 0.15.0 an
+# empty array or map of definite length has no storage and its handle
+# is NULL (PJK/libcbor 2824966); libfido2 1.17.0 takes a NULL handle
+# for an error, so it rejects a reply where it reads an empty {} or
+# []: among other things "none" attestation fails, and fido_dev_open
+# falls back to U2F on a GetInfo that has one.  Yubico's fix
+# (Yubico/libfido2 e1acca6) is in no release as of December 2026; look
+# again when a release has it.  libcbor's LICENSE.md changes at
+# v0.15.0, so that move needs a new hash in the gate as well.
+#
+# 0.14.1 has the fix for libcbor's two advisories of November 2026
+# (GHSA-pj89-8hch-p7vp, GHSA-frh9-3gqx-pqg2); neither is reached
+# through libfido2, which decodes with cbor_load.  The two of December
+# 2026 are fixed in 0.15.1 and 0.15.2 and stay open at this pin.
+# GHSA-395p-m7q2-jqh7 needs cbor_array_replace, cbor_array_set or
+# cbor_tag_set_item to be handed the item it displaces, or one that
+# only that item owns: libfido2 1.17.0 calls the first once, with an
+# item it has just built, and the other two nowhere.
+# GHSA-jjp4-73pq-ppx9 needs a CBOR_BUFFER_GROWTH between 1 and 2: this
+# script leaves the default, 2.
+: "${LIBCBOR_VERSION:=0.14.1}"
 : "${HIDAPI_VERSION:=hidapi-0.14.0}"
 # OpenSSL at this version is built from source by the Windows legs and by
 # darwin-amd64; darwin-arm64 bundles Homebrew's openssl@3 and the Linux
@@ -284,6 +304,13 @@ EOF
     fi
     mkdir -p "libcbor-build-$PLATFORM"
     cd "libcbor-build-$PLATFORM"
+    # libcbor 0.14.1's CMakeLists.txt switches link-time optimisation
+    # on for a Release build where the compiler supports it, unless
+    # CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE is defined.  libcbor.a
+    # then holds the compiler's intermediate code in place of machine
+    # code, and a link needs that compiler's own link-time optimisation,
+    # at a version that reads it.  OFF keeps ordinary objects, which
+    # 0.11.0 gave without it.
     cmake ../"libcbor-${LIBCBOR_VERSION}" \
         -G "MSYS Makefiles" \
         -DCMAKE_C_COMPILER="$CC_HOST" \
@@ -293,6 +320,7 @@ EOF
         -DBUILD_SHARED_LIBS=OFF \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF \
         -DCMAKE_INSTALL_PREFIX="$BUILD_DIR/libcbor-install-$PLATFORM" \
         $CMAKE_C_COMPILER_ID_FLAGS
     cmake --build . -j "$NCPU"
@@ -436,11 +464,14 @@ if [ ! -d "libcbor-${LIBCBOR_VERSION}" ]; then
 fi
 mkdir -p "libcbor-build-$PLATFORM"
 cd "libcbor-build-$PLATFORM"
+# CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF: as in the Windows
+# branch above, so that libcbor.a holds machine code.
 cmake ../"libcbor-${LIBCBOR_VERSION}" \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF \
     -DCMAKE_INSTALL_PREFIX="$BUILD_DIR/libcbor-install-$PLATFORM" \
     $CMAKE_OSX_ARCH_FLAG $CMAKE_CROSS_FLAGS
 cmake --build . -j "$NCPU"

@@ -238,7 +238,7 @@ jobs:
           # consumes so a licence amendment in a future tag doesn't
           # slip past the check.
           git clone --depth 1 --branch 1.17.0 https://github.com/Yubico/libfido2.git libfido2
-          git clone --depth 1 --branch v0.11.0 https://github.com/PJK/libcbor.git libcbor
+          git clone --depth 1 --branch v0.14.1 https://github.com/PJK/libcbor.git libcbor
           git clone --depth 1 --branch hidapi-0.14.0 https://github.com/libusb/hidapi.git hidapi
           # OpenSSL: every libfido2 tarball bundles a libcrypto.a. The
           # Windows legs (built in MSYS2, so libmental gets GNU-format
