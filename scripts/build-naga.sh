@@ -12,13 +12,17 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # Naga is now part of the wgpu project
 if [ -z "$NAGA_VERSION" ]; then
     echo "Querying GitHub for latest wgpu release..."
-    NAGA_VERSION=$(curl -s ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/gfx-rs/wgpu/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
+    ANSWER=$(curl -s --retry 3 ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/gfx-rs/wgpu/releases/latest) || true
+    NAGA_VERSION=$(printf '%s\n' "$ANSWER" | sed -n -E 's/.*"tag_name": "([^"]+)".*/\1/p')
     if [ -z "$NAGA_VERSION" ]; then
-        echo "Warning: Could not determine latest wgpu version, using v28.0.0"
-        NAGA_VERSION="v28.0.0"
-    else
-        echo "Latest wgpu release: $NAGA_VERSION"
+        # No stand-in version: an answer without a tag used to build
+        # v28.0.0 and leave the leg green, at a tag whose license
+        # verify-licenses had not hashed.
+        echo "::error::could not determine the latest wgpu release: GitHub's API answered without a tag_name. To build a named tag, set NAGA_VERSION."
+        printf 'GitHub answered: %.300s\n' "${ANSWER:-(nothing)}"
+        exit 1
     fi
+    echo "Latest wgpu release: $NAGA_VERSION"
 fi
 
 # Detect platform
@@ -104,7 +108,7 @@ elif [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" 
     # Set up cross-compilation environment
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 elif [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" = "riscv64" ]; then
-    # Linux RISC-V cross-compilation (linux-riscv64 on ubuntu-latest). The
+    # Linux RISC-V cross-compilation (linux-riscv64 on ubuntu-24.04). The
     # Rust target is tier 2 with host tools; its linker and any C that a
     # crate's build script compiles come from Ubuntu's cross toolchain.
     CARGO_TARGET="riscv64gc-unknown-linux-gnu"

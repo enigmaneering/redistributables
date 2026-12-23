@@ -11,13 +11,18 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # Query GitHub for latest vulkan-sdk tag if not specified
 if [ -z "$SPIRV_CROSS_VERSION" ]; then
     echo "Querying GitHub for latest SPIRV-Cross Vulkan SDK tag..."
-    SPIRV_CROSS_VERSION=$(curl -s ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/KhronosGroup/SPIRV-Cross/tags | grep '"name"' | grep 'vulkan-sdk-' | head -1 | sed -E 's/.*"name": "([^"]+)".*/\1/')
+    ANSWER=$(curl -s --retry 3 ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/KhronosGroup/SPIRV-Cross/tags) || true
+    SPIRV_CROSS_VERSION=$(printf '%s\n' "$ANSWER" | sed -n -E 's/.*"name": "([^"]*vulkan-sdk-[^"]*)".*/\1/p' | sed -n 1p)
     if [ -z "$SPIRV_CROSS_VERSION" ]; then
-        echo "Error: Could not determine latest SPIRV-Cross version, falling back to main"
-        SPIRV_CROSS_VERSION="main"
-    else
-        echo "Latest Vulkan SDK tag: $SPIRV_CROSS_VERSION"
+        # No stand-in ref: an answer without a vulkan-sdk tag used to build
+        # the branch main and leave the leg green, where verify-licenses
+        # says every clone is at the version the build uses, never a
+        # default branch.
+        echo "::error::could not determine the latest SPIRV-Cross vulkan-sdk tag: GitHub's API answered without one. To build a named tag, set SPIRV_CROSS_VERSION."
+        printf 'GitHub answered: %.300s\n' "${ANSWER:-(nothing)}"
+        exit 1
     fi
+    echo "Latest Vulkan SDK tag: $SPIRV_CROSS_VERSION"
 fi
 
 # Detect platform
@@ -135,7 +140,7 @@ if [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" = 
     CMAKE_CXX_COMPILER="-DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"
 fi
 
-# Linux cross-compilation for RISC-V: linux-riscv64 on ubuntu-latest, with
+# Linux cross-compilation for RISC-V: linux-riscv64 on ubuntu-24.04, with
 # Ubuntu's own cross toolchain (the workflow installs it), the same shape as
 # the ARM64 hook above. CMAKE_SYSTEM_NAME tells CMake this is a cross build.
 if [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" = "riscv64" ]; then

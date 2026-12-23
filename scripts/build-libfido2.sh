@@ -15,16 +15,19 @@ set -e
 #     <tool>-<platform>/LICENSES/{libfido2, libcbor, openssl[, hidapi]}
 #
 # macOS:   source-build libfido2 + libcbor via CMake.  libcrypto + openssl
-#          headers come from Homebrew openssl@3.  HID uses IOKit natively.
+#          headers come from Homebrew openssl@3 on darwin-arm64; darwin-amd64,
+#          cross-compiled on the arm64 runner, builds OPENSSL_VERSION from
+#          source for its own architecture.  HID uses IOKit natively.
 # Linux:   source-build libfido2 + libcbor + hidapi (hidraw backend) via
 #          CMake.  libcrypto + openssl headers come from libssl-dev.
 #          linux-riscv64 is cross-compiled on the x86_64 runner (CMAKE_ARCH=
 #          riscv64, PLATFORM_OVERRIDE=linux-riscv64): Ubuntu's riscv64 cross
 #          toolchain, and libssl-dev:riscv64 + libudev-dev:riscv64 from the
 #          ports archive (Debian multiarch) for libcrypto and udev.
-# Windows: source-build ALL FOUR (openssl + libcbor + libfido2) with the
-#          MSYS2 MinGW toolchain (mingw64 target for windows-amd64,
-#          mingwarm64 target for windows-arm64 via llvm-mingw cross-compile).
+# Windows: source-build all three (openssl + libcbor + libfido2) natively
+#          in MSYS2: MINGW64 with gcc for windows-amd64 (OpenSSL's mingw64
+#          target), CLANGARM64 with clang on a windows-11-arm runner for
+#          windows-arm64 (mingwarm64).  Neither is a cross-compile.
 #          Uses libfido2's native Windows hid.dll transport — no hidapi.
 #          Yubico's Windows prebuilt zip is deliberately NOT used: it
 #          ships MSVC-format .lib import stubs that MinGW's ld can't
@@ -49,7 +52,10 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 : "${LIBFIDO2_VERSION:=1.17.0}"
 : "${LIBCBOR_VERSION:=0.11.0}"
 : "${HIDAPI_VERSION:=hidapi-0.14.0}"
-: "${OPENSSL_VERSION:=3.6.3}"  # Windows-only; mac/linux use their system openssl
+# OpenSSL at this version is built from source by the Windows legs and by
+# darwin-amd64; darwin-arm64 bundles Homebrew's openssl@3 and the Linux
+# legs Ubuntu's libssl-dev, at whatever version those are.
+: "${OPENSSL_VERSION:=3.6.3}"
 
 # Detect platform.
 #
@@ -112,10 +118,11 @@ mkdir -p "$OUT/lib" "$OUT/include" "$OUT/LICENSES"
 # libmental itself uses produces GNU-format libfido2.a + libcbor.a +
 # libcrypto.a archives that link cleanly into the final static libmental.a.
 #
-# Two toolchain paths:
-#   windows-amd64: MSYS2 MINGW64 native (gcc, ar, ranlib on PATH)
-#   windows-arm64: llvm-mingw cross-compile (aarch64-w64-mingw32-clang etc.
-#                  on PATH — set up by the CI job, mirrors build-glslang.sh)
+# Two toolchain paths, both native:
+#   windows-amd64: MSYS2 MINGW64 (gcc, ar, ranlib on PATH)
+#   windows-arm64: MSYS2 CLANGARM64 on a windows-11-arm runner (clang,
+#                  llvm-ar, llvm-ranlib on PATH); the case block below says
+#                  why it is no longer an llvm-mingw cross-compile
 #
 # OpenSSL 3.6.3 has native mingw64 + mingwarm64 Configure targets, so
 # both architectures get real static builds — no wrapper hacks.
@@ -369,7 +376,7 @@ fi
 
 # macOS cross-compilation: `-DCMAKE_OSX_ARCHITECTURES=$MACOS_ARCH` is
 # what tells clang to emit code for a different target arch than the
-# host (macos-14 runners are ARM64, but we build darwin-amd64 there via
+# host (macos-15 runners are ARM64, but we build darwin-amd64 there via
 # MACOS_ARCH=x86_64 — same pattern build-glslang.sh, build-clspv.sh, etc.
 # use).  Threads through every cmake call below.
 CMAKE_OSX_ARCH_FLAG=""
@@ -624,11 +631,28 @@ elif [[ "$PLATFORM" == linux-* ]]; then
     fi
 fi
 
-# License files
-cp "$BUILD_DIR/libfido2-${LIBFIDO2_VERSION}/LICENSE" "$OUT/LICENSES/libfido2-LICENSE" 2>/dev/null || true
-cp "$BUILD_DIR/libcbor-${LIBCBOR_VERSION}/LICENSE.md" "$OUT/LICENSES/libcbor-LICENSE" 2>/dev/null || true
+# License files. A license that is missing or empty stops the build: these
+# three copies ran with `2>/dev/null || true`, so an archive could leave
+# here without a license and the leg stay green (the Windows branch above
+# copies them plainly).
+ship_license() { # ship_license <file> <name under LICENSES/>
+    if [ ! -s "$1" ]; then
+        echo "::error::libfido2-$PLATFORM would ship without LICENSES/$2: $1 is missing or empty"
+        exit 1
+    fi
+    cp "$1" "$OUT/LICENSES/$2"
+}
+ship_license "$BUILD_DIR/libfido2-${LIBFIDO2_VERSION}/LICENSE" libfido2-LICENSE
+ship_license "$BUILD_DIR/libcbor-${LIBCBOR_VERSION}/LICENSE.md" libcbor-LICENSE
 if [[ "$PLATFORM" == linux-* ]]; then
-    cp "$BUILD_DIR/hidapi-${HIDAPI_VERSION}/LICENSE.txt" "$OUT/LICENSES/hidapi-LICENSE" 2>/dev/null || true
+    ship_license "$BUILD_DIR/hidapi-${HIDAPI_VERSION}/LICENSE.txt" hidapi-LICENSE
+fi
+# openssl-LICENSE was copied further up, from wherever this platform's
+# libcrypto.a came from, and only where a file was found. The archive
+# bundles libcrypto.a on every platform, so its license is required too.
+if [ ! -s "$OUT/LICENSES/openssl-LICENSE" ]; then
+    echo "::error::libfido2-$PLATFORM would ship libcrypto.a without LICENSES/openssl-LICENSE: no license file was found for this platform's OpenSSL"
+    exit 1
 fi
 
 # Roll the flat staging dir into the tarball CI uploads as the release
@@ -638,4 +662,4 @@ tar -czf "libfido2-${PLATFORM}.tar.gz" "libfido2-$PLATFORM"
 echo "Created: libfido2-${PLATFORM}.tar.gz"
 
 echo "libfido2 package built at $OUT"
-ls -la "$OUT/lib" "$OUT/include" 2>&1 || true
+ls -la "$OUT/lib" "$OUT/include" "$OUT/LICENSES" 2>&1 || true

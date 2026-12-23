@@ -11,13 +11,17 @@ OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 # Query GitHub for latest release if not specified
 if [ -z "$GLSLANG_VERSION" ]; then
     echo "Querying GitHub for latest glslang release..."
-    GLSLANG_VERSION=$(curl -s ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/KhronosGroup/glslang/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
+    ANSWER=$(curl -s --retry 3 ${GH_TOKEN:+-H "Authorization: token $GH_TOKEN"} https://api.github.com/repos/KhronosGroup/glslang/releases/latest) || true
+    GLSLANG_VERSION=$(printf '%s\n' "$ANSWER" | sed -n -E 's/.*"tag_name": "([^"]+)".*/\1/p')
     if [ -z "$GLSLANG_VERSION" ]; then
-        echo "Error: Could not determine latest glslang version, falling back to main"
-        GLSLANG_VERSION="main"
-    else
-        echo "Latest release: $GLSLANG_VERSION"
+        # No stand-in ref: an answer without a tag used to build the branch
+        # main and leave the leg green, where verify-licenses says every
+        # clone is at the version the build uses, never a default branch.
+        echo "::error::could not determine the latest glslang release: GitHub's API answered without a tag_name. To build a named tag, set GLSLANG_VERSION."
+        printf 'GitHub answered: %.300s\n' "${ANSWER:-(nothing)}"
+        exit 1
     fi
+    echo "Latest release: $GLSLANG_VERSION"
 fi
 
 # Detect platform
@@ -81,32 +85,25 @@ if [ -f "$KNOWN_GOOD" ]; then
     echo "known_good.json — SPIRV-Tools: $SPIRV_TOOLS_SHA"
     echo "                  SPIRV-Headers: $SPIRV_HEADERS_SHA"
 else
-    echo "WARNING: glslang/known_good.json missing; falling back to main"
-    SPIRV_TOOLS_SHA=""
-    SPIRV_HEADERS_SHA=""
+    # No stand-in refs: without the file this used to build both at their
+    # default branches, with a WARNING line and a green leg, where
+    # verify-licenses hashes their licenses at the commits the file names.
+    echo "::error::glslang $GLSLANG_VERSION has no known_good.json, which names the SPIRV-Tools and SPIRV-Headers commits to build"
+    exit 1
 fi
 
-# Clone SPIRV-Tools at the known-good SHA (fall back to main if the
-# JSON was missing — old behaviour, kept for safety).
+# Clone SPIRV-Tools at the known-good SHA.
 if [ ! -d "spirv-tools" ]; then
     echo "Cloning SPIRV-Tools..."
-    if [ -n "$SPIRV_TOOLS_SHA" ]; then
-        git clone https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
-        (cd spirv-tools && git checkout "$SPIRV_TOOLS_SHA")
-    else
-        git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
-    fi
+    git clone https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
+    (cd spirv-tools && git checkout "$SPIRV_TOOLS_SHA")
 fi
 
 # Clone SPIRV-Headers (needed by SPIRV-Tools) at the known-good SHA.
 if [ ! -d "spirv-tools/external/spirv-headers" ]; then
     echo "Cloning SPIRV-Headers..."
-    if [ -n "$SPIRV_HEADERS_SHA" ]; then
-        git clone https://github.com/KhronosGroup/SPIRV-Headers.git spirv-tools/external/spirv-headers
-        (cd spirv-tools/external/spirv-headers && git checkout "$SPIRV_HEADERS_SHA")
-    else
-        git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git spirv-tools/external/spirv-headers
-    fi
+    git clone https://github.com/KhronosGroup/SPIRV-Headers.git spirv-tools/external/spirv-headers
+    (cd spirv-tools/external/spirv-headers && git checkout "$SPIRV_HEADERS_SHA")
 fi
 
 # Create symlink for glslang to find SPIRV-Tools
@@ -194,7 +191,7 @@ if [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" = 
     CMAKE_CXX_COMPILER="-DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++"
 fi
 
-# Linux cross-compilation for RISC-V: linux-riscv64 on ubuntu-latest, with
+# Linux cross-compilation for RISC-V: linux-riscv64 on ubuntu-24.04, with
 # Ubuntu's own cross toolchain (the workflow installs it), the same shape as
 # the ARM64 hook above. CMAKE_SYSTEM_NAME tells CMake this is a cross build.
 if [[ "$OSTYPE" == "linux-gnu"* ]] && [ -n "$CMAKE_ARCH" ] && [ "$CMAKE_ARCH" = "riscv64" ]; then

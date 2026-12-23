@@ -90,9 +90,10 @@ jobs:
   #       what every e.json and generated kernel header downstream names
   #       (enigmatic's `e fetch clang` installs the clang-<platform>
   #       asset built from it).
-  #    3. SPIRV-LLVM-Translator main HEAD — its main tracks LLVM main
-  #       like clspv's pin does, so it co-evolves. The only floating
-  #       input of the LLVM family.
+  #    3. SPIRV-LLVM-Translator: the TRANSLATOR_SHA pin in the same
+  #       file, the translator's main commit of the same day as
+  #       LLVM_SHA. None of the three floats any more: the step below
+  #       says what a floating main HEAD did to v0.0.86.
   #
   #  All three SHAs feed cache keys for their respective builds, so any
   #  movement automatically invalidates the cache.
@@ -239,11 +240,14 @@ jobs:
           git clone --depth 1 --branch 1.17.0 https://github.com/Yubico/libfido2.git libfido2
           git clone --depth 1 --branch v0.11.0 https://github.com/PJK/libcbor.git libcbor
           git clone --depth 1 --branch hidapi-0.14.0 https://github.com/libusb/hidapi.git hidapi
-          # OpenSSL: bundled inside every Windows libfido2 tarball
-          # (source-built with MinGW so libmental gets GNU-format .a).
-          # macOS/Linux use the host's OpenSSL, but the LICENSE we ship
-          # comes from the pinned source tree, so verify against the same
-          # release tag.
+          # OpenSSL: every libfido2 tarball bundles a libcrypto.a. The
+          # Windows legs (built in MSYS2, so libmental gets GNU-format
+          # .a) and darwin-amd64 build this tag from source and ship its
+          # LICENSE.txt, the text hashed here. darwin-arm64 ships
+          # Homebrew's openssl@3 with the LICENSE.txt of that keg, and
+          # the Linux legs Ubuntu's libssl-dev with its Debian copyright
+          # file: neither follows this tag, and this job reads neither
+          # text. In v0.0.90 the keg's file had the bytes hashed here.
           git clone --depth 1 --branch openssl-3.6.3 https://github.com/openssl/openssl.git openssl
           # Mesa: only the spirv-to-dxil carve-out lands in our packages,
           # but the umbrella license text is what consumers reference.
@@ -574,7 +578,17 @@ jobs:
         if: matrix.wasm
         shell: bash
         run: |
-          GLSLANG_VERSION=$(curl -s -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/KhronosGroup/glslang/releases/latest | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
+          # Read as build-glslang.sh reads it, with a word for an answer
+          # that has no tag: under this step's pipefail the `grep | sed`
+          # it had ended the step at the assignment, with exit 1 and
+          # nothing said.
+          ANSWER=$(curl -s --retry 3 -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/KhronosGroup/glslang/releases/latest) || true
+          GLSLANG_VERSION=$(printf '%s\n' "$ANSWER" | sed -n -E 's/.*"tag_name": "([^"]+)".*/\1/p')
+          if [ -z "$GLSLANG_VERSION" ]; then
+            echo "::error::could not determine the latest glslang release: GitHub's API answered without a tag_name"
+            printf 'GitHub answered: %.300s\n' "${ANSWER:-(nothing)}"
+            exit 1
+          fi
           echo "Building glslang $GLSLANG_VERSION for WASM..."
 
           mkdir -p wasm-build && cd wasm-build
@@ -597,9 +611,12 @@ jobs:
             git clone https://github.com/KhronosGroup/SPIRV-Headers.git spirv-tools/external/spirv-headers
             (cd spirv-tools/external/spirv-headers && git checkout "$SPIRV_HEADERS_SHA")
           else
-            echo "WARNING: glslang/known_good.json missing; falling back to main"
-            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
-            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git spirv-tools/external/spirv-headers
+            # No stand-in refs: without the file this built both at
+            # their default branches, with a WARNING line and a green
+            # leg, where verify-licenses hashes their licenses at the
+            # commits the file names.
+            echo "::error::glslang $GLSLANG_VERSION has no known_good.json, which names the SPIRV-Tools and SPIRV-Headers commits to build"
+            exit 1
           fi
           mkdir -p glslang/External
           ln -sf ../../spirv-tools glslang/External/spirv-tools
@@ -651,6 +668,10 @@ jobs:
         with:
           name: glslang-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/glslang-${{ matrix.platform }}.*
+          # A leg that leaves no archive fails here. The default is a
+          # warning, and the leg stays green without its archive. Every
+          # upload step of this file carries the line.
+          if-no-files-found: error
 
   # ==================================================================
   #  libfido2 — Yubico's FIDO2/CTAP2 stack (libfido2 + libcbor +
@@ -659,10 +680,14 @@ jobs:
   #  SoloKey, ...) is enumerated through this static bundle.
   #
   #  macOS/Linux: build libfido2 + libcbor (+ hidapi on Linux) from
-  #               source with CMake; bundle the system's libcrypto.a
-  #               + openssl headers so libmental compiles cleanly with
-  #               no Homebrew shortcut on the consumer side.
-  #  Windows:     download Yubico's official prebuilt zip.
+  #               source with CMake; bundle a libcrypto.a + openssl
+  #               headers so libmental compiles cleanly with no
+  #               Homebrew shortcut on the consumer side - Homebrew's
+  #               openssl@3 on darwin-arm64, Ubuntu's libssl-dev on
+  #               Linux, an OpenSSL built from source on darwin-amd64.
+  #  Windows:     build OpenSSL, libcbor and libfido2 from source in
+  #               MSYS2. Yubico's prebuilt zip is not used:
+  #               build-libfido2.sh says why.
   # ==================================================================
   build-libfido2:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -831,6 +856,7 @@ jobs:
         with:
           name: libfido2-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/libfido2-${{ matrix.platform }}.*
+          if-no-files-found: error
 
   build-spirv-cross:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -961,10 +987,16 @@ jobs:
         run: |
           # Match build-spirv-cross.sh: filter for Vulkan SDK release tags, not
           # whatever GitHub returns as the first tag (which can be a lightweight
-          # intermediate tag or empty on rate-limit).
-          SPIRV_CROSS_VERSION=$(curl -sSLf -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/KhronosGroup/SPIRV-Cross/tags | grep '"name"' | grep 'vulkan-sdk-' | head -1 | sed -E 's/.*"name": "([^"]+)".*/\1/')
+          # intermediate tag or empty on rate-limit). Read with sed alone and
+          # without curl's -f, so that the error below can be reached and can
+          # show GitHub's answer: under this step's pipefail a failed curl, or
+          # a grep that found nothing, ended the step at the assignment,
+          # before that line.
+          ANSWER=$(curl -sSL --retry 3 -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/KhronosGroup/SPIRV-Cross/tags) || true
+          SPIRV_CROSS_VERSION=$(printf '%s\n' "$ANSWER" | sed -n -E 's/.*"name": "([^"]*vulkan-sdk-[^"]*)".*/\1/p' | sed -n 1p)
           if [ -z "$SPIRV_CROSS_VERSION" ]; then
-            echo "Error: could not determine latest SPIRV-Cross vulkan-sdk tag (rate-limited?)"
+            echo "::error::could not determine the latest SPIRV-Cross vulkan-sdk tag: GitHub's API answered without one"
+            printf 'GitHub answered: %.300s\n' "${ANSWER:-(nothing)}"
             exit 1
           fi
           echo "Building SPIRV-Cross $SPIRV_CROSS_VERSION for WASM..."
@@ -990,13 +1022,16 @@ jobs:
           # Libraries at root
           find . -name "*.a" -exec cp {} "$PACKAGE_DIR/" \;
 
-          # Headers at root (same layout as native archives)
+          # Headers at root (same layout as native archives). A header
+          # upstream no longer has stops the leg: this copy ran with
+          # `2>/dev/null || true`, so the package could lose headers
+          # and stay green. All fourteen are in v0.0.90's package.
           cd "${{ github.workspace }}/wasm-build-spirv/SPIRV-Cross"
           cp spirv_cross_c.h spirv.hpp spirv_cross.hpp spirv_glsl.hpp \
              spirv_hlsl.hpp spirv_msl.hpp spirv_common.hpp spirv_cfg.hpp \
              spirv_parser.hpp spirv_cross_parsed_ir.hpp spirv_cross_containers.hpp \
              spirv_cross_error_handling.hpp spirv.h spirv_cpp.hpp \
-             "$PACKAGE_DIR/" 2>/dev/null || true
+             "$PACKAGE_DIR/"
 
           # License
           cp LICENSE "$PACKAGE_DIR/LICENSE"
@@ -1010,6 +1045,7 @@ jobs:
         with:
           name: spirv-cross-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/spirv-cross-${{ matrix.platform }}.*
+          if-no-files-found: error
 
   # Mesa's spirv-to-dxil — SPIR-V → DXIL compiler for the D3D12 backend.
   # MIT-licensed, NIR-based (no LLVM dependency), ~5-15 MB static archive.
@@ -1127,6 +1163,7 @@ jobs:
         with:
           name: spirv-to-dxil-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/spirv-to-dxil-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
 
   build-llvm:
     needs: [verify-licenses, determine-shas]
@@ -1346,6 +1383,7 @@ jobs:
         with:
           name: llvm-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/llvm-${{ matrix.platform }}.*
+          if-no-files-found: error
 
       # The slim clang asset — clang-<platform>.tar.gz — comes out of the
       # same build (scripts/package-clang.sh, run by build-llvm.sh on the
@@ -1515,6 +1553,7 @@ jobs:
         with:
           name: clspv-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/clspv-${{ matrix.platform }}.*
+          if-no-files-found: error
 
   build-spirv-llvm-translator:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -1648,6 +1687,7 @@ jobs:
         with:
           name: spirv-llvm-translator-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/spirv-llvm-translator-${{ matrix.platform }}.*
+          if-no-files-found: error
 
   build-naga:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -1783,6 +1823,7 @@ jobs:
         with:
           name: naga-${{ matrix.platform }}
           path: ${{ runner.temp }}/output/naga-${{ matrix.platform }}.*
+          if-no-files-found: error
 
   download-wgpu-native:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -1841,10 +1882,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The same release the download legs take: the latest, resolved
-          # the same way (authenticated to avoid rate limits).
-          LATEST_RELEASE=$(curl -sH "Authorization: token $GH_TOKEN" https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest)
-          VERSION=$(echo "$LATEST_RELEASE" | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
-          [ -n "$VERSION" ] || { echo "::error::could not determine the latest wgpu-native release"; exit 1; }
+          # the same way (authenticated to avoid rate limits) and read
+          # the same way, so that the error below can be reached: under
+          # this step's pipefail the `grep | sed` it had ended the step
+          # at the assignment, before that line.
+          LATEST_RELEASE=$(curl -s --retry 3 -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest) || true
+          VERSION=$(printf '%s\n' "$LATEST_RELEASE" | sed -n -E 's/.*"tag_name": "([^"]+)".*/\1/p')
+          if [ -z "$VERSION" ]; then
+            echo "::error::could not determine the latest wgpu-native release: GitHub's API answered without a tag_name"
+            printf 'GitHub answered: %.300s\n' "${LATEST_RELEASE:-(nothing)}"
+            exit 1
+          fi
           echo "Building wgpu-native $VERSION for ${{ matrix.platform }}"
           chmod +x scripts/build-wgpu-native.sh
           BUILD_DIR="${{ runner.temp }}/build" \
@@ -1859,38 +1907,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Query GitHub for latest release (authenticated to avoid rate limits)
+          # Query GitHub for latest release (authenticated to avoid rate limits).
+          # One sed reads the answer and the test below is the only judge:
+          # this step runs with pipefail, and the `grep | sed` it had ended
+          # the step at the assignment, with exit 1 and not a word, when
+          # the answer had no tag_name. The lines under it, which went on
+          # with v27.0.4.0, could only be reached without pipefail.
+          # --retry: the calls of this step that can fail it ask again
+          # after a timeout or one of the HTTP statuses curl takes for
+          # passing (408, 429, 500, 502, 503, 504).
           echo "Querying GitHub for latest wgpu-native release..."
-          LATEST_RELEASE=$(curl -sH "Authorization: token $GH_TOKEN" https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest)
-          VERSION=$(echo "$LATEST_RELEASE" | grep '"tag_name"' | sed -E 's/.*"tag_name": "([^"]+)".*/\1/')
+          LATEST_RELEASE=$(curl -s --retry 3 -H "Authorization: token $GH_TOKEN" https://api.github.com/repos/gfx-rs/wgpu-native/releases/latest) || true
+          VERSION=$(printf '%s\n' "$LATEST_RELEASE" | sed -n -E 's/.*"tag_name": "([^"]+)".*/\1/p')
           if [ -z "$VERSION" ]; then
-            echo "Warning: Could not determine latest version, using v27.0.4.0"
-            VERSION="v27.0.4.0"
+            echo "::error::could not determine the latest wgpu-native release: GitHub's API answered without a tag_name"
+            printf 'GitHub answered: %.300s\n' "${LATEST_RELEASE:-(nothing)}"
+            exit 1
           fi
           echo "Latest version: $VERSION"
 
-          # Download licenses first (fail fast)
+          # The two license texts first (fail fast), from the tag that is
+          # packaged and with -f. Without -f an HTTP error page is a
+          # non-empty file, which the test for an empty one took for a
+          # license. They came from trunk, with wgpu's own trunk as a
+          # second source, reached only when curl itself failed; the
+          # riscv64 leg takes them from the tag's checkout
+          # (scripts/build-wgpu-native.sh), and now all seven legs ship
+          # the texts of the tag they package.
           echo "Downloading licenses..."
           mkdir -p licenses
-          curl -sL -o licenses/LICENSE.MIT \
-            "https://raw.githubusercontent.com/gfx-rs/wgpu-native/trunk/LICENSE.MIT" || \
-          curl -sL -o licenses/LICENSE.MIT \
-            "https://raw.githubusercontent.com/gfx-rs/wgpu/trunk/LICENSE.MIT"
-          curl -sL -o licenses/LICENSE.APACHE \
-            "https://raw.githubusercontent.com/gfx-rs/wgpu-native/trunk/LICENSE.APACHE" || \
-          curl -sL -o licenses/LICENSE.APACHE \
-            "https://raw.githubusercontent.com/gfx-rs/wgpu/trunk/LICENSE.APACHE"
+          for f in LICENSE.MIT LICENSE.APACHE; do
+            if ! curl -fsSL --retry 3 -o "licenses/$f" "https://raw.githubusercontent.com/gfx-rs/wgpu-native/${VERSION}/$f" || [ ! -s "licenses/$f" ]; then
+              echo "::error::could not fetch $f of wgpu-native $VERSION"
+              exit 1
+            fi
+          done
+          echo "Licenses downloaded"
 
-          if [ ! -s licenses/LICENSE.MIT ] || [ ! -s licenses/LICENSE.APACHE ]; then
-            echo "Error: Failed to download license files"
-            exit 1
-          fi
-          echo "Licenses verified"
-
-          # Download prebuilt archive
+          # Download prebuilt archive (-f: an HTTP error stops here, not
+          # at the unpack of an error page)
           DOWNLOAD_URL="https://github.com/gfx-rs/wgpu-native/releases/download/${VERSION}/wgpu-${{ matrix.wgpu_platform }}-release.zip"
           echo "Downloading: $DOWNLOAD_URL"
-          curl -sL -o wgpu.zip "$DOWNLOAD_URL"
+          if ! curl -fsSL --retry 3 -o wgpu.zip "$DOWNLOAD_URL"; then
+            echo "::error::could not download $DOWNLOAD_URL"
+            exit 1
+          fi
 
           # Extract. The Windows legs use the system's bsdtar by its full
           # path, for the reason given at build-glslang's llvm-mingw step;
@@ -1911,12 +1972,33 @@ jobs:
           cp extract/include/webgpu/webgpu.h "$PACKAGE_DIR/include/webgpu/"
           cp extract/include/webgpu/wgpu.h "$PACKAGE_DIR/include/webgpu/"
 
-          # Copy libraries (grab everything in lib/)
-          cp extract/lib/* "$PACKAGE_DIR/lib/" 2>/dev/null || true
+          # Copy libraries (grab everything in lib/). The ones a consumer
+          # links or loads are named - what v0.0.90's packages carry,
+          # less the Windows .pdb - and each must be in the archive: this
+          # copy ran with `2>/dev/null || true` and printed nothing, so
+          # an upstream archive laid out differently would have published
+          # a package with an empty lib/.
+          case "${{ matrix.platform }}" in
+            darwin-*)  NEED="libwgpu_native.a libwgpu_native.dylib" ;;
+            linux-*)   NEED="libwgpu_native.a libwgpu_native.so" ;;
+            windows-*) NEED="wgpu_native.dll wgpu_native.dll.lib wgpu_native.lib" ;;
+            *) echo "::error::no library list for ${{ matrix.platform }}"; exit 1 ;;
+          esac
+          for lib in $NEED; do
+            if [ ! -s "extract/lib/$lib" ]; then
+              echo "::error::wgpu-native $VERSION for ${{ matrix.wgpu_platform }} has no lib/$lib"
+              ls -laR extract || true
+              exit 1
+            fi
+          done
+          cp -R extract/lib/. "$PACKAGE_DIR/lib/"
 
           # Copy licenses
           cp licenses/LICENSE.MIT "$PACKAGE_DIR/"
           cp licenses/LICENSE.APACHE "$PACKAGE_DIR/"
+
+          # What the package holds, for the log
+          ls -la "$PACKAGE_DIR" "$PACKAGE_DIR/include/webgpu" "$PACKAGE_DIR/lib"
 
           # Create archive
           cd output
@@ -1928,6 +2010,7 @@ jobs:
         with:
           name: wgpu-${{ matrix.platform }}
           path: output/wgpu-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
 
   determine-version:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
@@ -2087,6 +2170,40 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
+          # The archives a release holds, by name: the build matrices
+          # written out, 73 names, the same since v0.0.88. Nothing counted
+          # them: the count above is of the clang assets alone, and nine
+          # of the ten upload steps only warned when a leg left no file,
+          # so a leg without an archive would have published a release
+          # one asset short. A leg added to a matrix or taken from one is
+          # an edit of this list too; until then this step names the
+          # difference and there is no release.
+          native="darwin-arm64 darwin-amd64 linux-amd64 linux-arm64 linux-riscv64 windows-amd64 windows-arm64"
+          expected=$(
+            for p in $native wasm; do
+              for t in glslang spirv-cross naga llvm clspv spirv-llvm-translator; do echo "$t-$p.tar.gz"; done
+            done
+            for p in $native; do
+              for t in libfido2 wgpu clang; do echo "$t-$p.tar.gz"; done
+            done
+            for p in linux-amd64 linux-arm64 windows-amd64 windows-arm64; do echo "spirv-to-dxil-$p.tar.gz"; done
+          )
+          expected=$(echo "$expected" | LC_ALL=C sort)
+          arrived=$(for f in artifacts/**/*.tar.gz artifacts/**/*.zip; do basename "$f"; done | LC_ALL=C sort)
+          for name in $(LC_ALL=C comm -23 <(echo "$expected") <(echo "$arrived")); do
+            echo "::error::$name is missing: no leg uploaded it"
+            FAILED=1
+          done
+          for name in $(LC_ALL=C comm -13 <(echo "$expected") <(echo "$arrived" | uniq)); do
+            echo "::error::$name is not an archive this release is known to hold (the list is in this step)"
+            FAILED=1
+          done
+          for name in $(echo "$arrived" | uniq -d); do
+            echo "::error::$name arrived more than once"
+            FAILED=1
+          done
+          echo "$(echo "$arrived" | sed '/^$/d' | wc -l | tr -d ' ') archives arrived; $(echo "$expected" | wc -l | tr -d ' ') are expected."
+
           if [ "$FAILED" -ne 0 ]; then
             echo "::error::asset verification failed — no release was created"
             exit 1
@@ -2095,18 +2212,19 @@ jobs:
 
       - name: Create redistributables Release
         # softprops/action-gh-release@v1 uploads all release assets
-        # concurrently. Our release is ~9GB across 64 assets (eight
-        # LLVM artifacts alone are 1–1.9GB each; the seven clang-* slim
-        # assets are small). Parallel Node.js
-        # uploads of that payload reliably OOM the runner — the Actions
-        # infra sends a "runner has received a shutdown signal" ~30s
-        # into the upload burst. Switching to the gh CLI and uploading
-        # one asset at a time keeps memory bounded and is resumable
-        # via --clobber across workflow re-runs.
+        # concurrently. Parallel Node.js uploads of what a release was
+        # when this step replaced it (v0.0.60: 9.8 GB across 48 assets,
+        # 9.2 GB of it seven LLVM dev kits) reliably OOM the runner —
+        # the Actions infra sends a "runner has received a shutdown
+        # signal" ~30s into the upload burst. Switching to the gh CLI
+        # and uploading one asset at a time keeps memory bounded and is
+        # resumable via --clobber across workflow re-runs. Since v0.0.88
+        # a release is 73 assets and about 5 GB: in v0.0.90 the eight
+        # LLVM dev kits are 3.8 GB of 4.95, 213 to 761 MiB each, and the
+        # seven clang-* slim assets 83 to 124 MiB each.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.determine-version.outputs.version }}
-          GPU_VERSION: ${{ needs.determine-version.outputs.gpu_version }}
         run: |
           set -eo pipefail
           shopt -s globstar nullglob
@@ -2117,20 +2235,56 @@ jobs:
           # backtick/dollar-sign in the markdown body.
           sed \
             -e "s|__VERSION__|${VERSION}|g" \
-            -e "s|__GPU_VERSION__|${GPU_VERSION}|g" \
             .github/release-notes.template.md > /tmp/release-body.md
 
           # Create the release (idempotent — if a prior attempt of this
           # workflow created it, we just update the notes and reuse the
-          # existing tag/release record).
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release $VERSION already exists — updating notes, re-uploading assets with --clobber"
-            gh release edit "$VERSION" --notes-file /tmp/release-body.md
-          else
-            gh release create "$VERSION" \
-              --title "$VERSION" \
-              --notes-file /tmp/release-body.md
+          # existing tag/release record). It is created a draft and
+          # published by the last gh command of this step, when every
+          # asset is on it: GitHub serves no draft as the latest release,
+          # and libmental's Makefile takes the latest release by default.
+          # Created public, the record was out from its first second
+          # while the uploads took minutes (v0.0.90: published 20:14:05
+          # UTC, last asset 20:21:22), and an upload that failed for good
+          # would leave a short release out. A draft is listed to the
+          # repository's writers only.
+          #
+          # Whether the tag has a record already is read from the list of
+          # releases. The probe by tag this step had (`gh release view`,
+          # its exit status alone) cannot tell a lookup that failed from
+          # a release that is not there, and would go on to create a
+          # second record for the tag. A draft that a failed run left is
+          # found in the list, so "Re-run failed jobs" finishes it; a
+          # re-run of all jobs of a dispatched run tags the next version
+          # instead.
+          #
+          # The calls around the uploads are tried five times each: one
+          # that failed after them would leave a whole release unpublished.
+          retry() { local n; for n in 1 2 3 4 5; do "$@" && return 0; sleep $((n * 3)); done; return 1; }
+          list_records() { records=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.VERSION) | if .draft then "a draft" else "already published" end'); }
+          if ! retry list_records; then
+            echo "::error::could not list the releases to see whether $VERSION has a record yet"
+            exit 1
           fi
+          case "$(printf '%s\n' "$records" | sed '/^$/d' | wc -l | tr -d ' ')" in
+            0)
+              gh release create "$VERSION" \
+                --draft \
+                --title "$VERSION" \
+                --notes-file /tmp/release-body.md
+              state="a draft"
+              ;;
+            1)
+              state=$records
+              echo "Release $VERSION already exists ($state) — updating notes, re-uploading assets with --clobber"
+              gh release edit "$VERSION" --notes-file /tmp/release-body.md
+              ;;
+            *)
+              echo "::error::more than one release record carries the tag $VERSION ($(echo $records)): delete the stray ones by hand, then \"Re-run failed jobs\""
+              exit 1
+              ;;
+          esac
+          echo "$VERSION is $state"
 
           # Serial upload loop. --clobber overwrites any asset from a
           # prior attempt. Single retry on transient GitHub API errors.
@@ -2152,9 +2306,24 @@ jobs:
 
           echo "Uploaded $((COUNT - FAILED))/$COUNT assets to $VERSION"
           if [ "$FAILED" -gt 0 ]; then
-            echo "::error::$FAILED asset(s) failed to upload after retry"
+            echo "::error::$FAILED asset(s) failed to upload after retry; $VERSION is left $state, and \"Re-run failed jobs\" resumes it"
             exit 1
           fi
+
+          # Publish what is whole: before the draft becomes public the
+          # release must hold every file just sent, by name and size.
+          sent=$(for f in artifacts/**/*.tar.gz artifacts/**/*.zip; do printf '%s\t%s\n' "$(basename "$f")" "$(wc -c < "$f" | tr -d ' ')"; done | LC_ALL=C sort)
+          read_back() { held=$(gh release view "$VERSION" --json assets --jq '.assets[] | select(.state == "uploaded") | [.name, .size] | @tsv' | LC_ALL=C sort) && [ "$sent" = "$held" ]; }
+          if ! retry read_back; then
+            echo "::error::$VERSION could not be read back as holding what was sent (name and size; sent < > held below); it is left $state, and \"Re-run failed jobs\" resumes it"
+            diff <(echo "$sent") <(echo "${held:-}") || true
+            exit 1
+          fi
+          if ! retry gh release edit "$VERSION" --draft=false; then
+            echo "::error::$VERSION holds all $COUNT assets but could not be published; it is left $state, and \"Re-run failed jobs\" resumes it"
+            exit 1
+          fi
+          echo "Published $VERSION with $COUNT assets"
 
   # ================================================================
   #  Notify on failure — opens (or updates) a "build-failing" issue.
@@ -2188,6 +2357,11 @@ jobs:
       - build-clspv
       - build-spirv-llvm-translator
       - build-naga
+      # build-libfido2 was the one build job not named here. A failure of
+      # it alone still reached this job (run 28672800826) - failure() is
+      # true when any ancestor job fails, and determine-version needs
+      # it. Named, it does not rest on that chain.
+      - build-libfido2
       - download-wgpu-native
       - determine-version
       - create-release
