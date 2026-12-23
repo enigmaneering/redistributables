@@ -139,6 +139,100 @@ OUT="$OUTPUT_DIR/libfido2-$PLATFORM"
 rm -rf "$OUT"
 mkdir -p "$OUT/lib" "$OUT/include" "$OUT/LICENSES"
 
+# A static library this script packages has to be made of object files
+# for a machine, with no compiler's intermediate code in them.  With
+# link-time optimisation switched on, a compiler writes that code into
+# the members, by default in place of machine code: the build stays
+# green, and a link of the archive then needs that compiler's own
+# link-time optimisation, at a version that reads it.  A GCC object
+# that holds machine code beside it is no better for a consumer with
+# another GCC version: GCC 15.2 ends an ordinary link of one from
+# GCC 13 with "bytecode stream ... generated with LTO version 13.1
+# instead of the expected 15.1".  libcbor switches the optimisation on
+# by itself unless told not to (see its cmake calls below); without
+# that option its build exits 0 with such an archive on macOS, on Linux
+# and under MinGW.  A symbol list does not show it: llvm-nm reads the
+# names out of LLVM bitcode, and GNU nm with GCC's plugin reads them
+# out of GCC's objects.  So the members are read themselves, with ar,
+# od, tr and grep and no nm.  Each has to begin as an object file does
+# (ELF, 64-bit Mach-O, or COFF for x86-64 or ARM64), not as LLVM
+# bitcode, and must hold none of three marks: .gnu.lto_, with which GCC
+# begins the section names of its intermediate code; __gnu_lto_slim,
+# the symbol GCC adds when no machine code is beside it; .llvm.lto, the
+# section into which clang's -ffat-lto-objects puts bitcode beside
+# machine code.  As many members have to be read as ar lists, so that
+# none hides behind another of its name.  The test is for what must not
+# be there, not for code: a small member, or one that holds only data,
+# is an object file and passes.  Not recognised, and passing: an object
+# into which clang's -fembed-bitcode put bitcode beside machine code;
+# nothing here asks for one.
+#   require_machine_objects <archive> <ar>
+require_machine_objects() {
+    local archive="$1" ar_tool="$2"
+    local dir="$BUILD_DIR/machine-objects-check" f name head kind rc
+    local listed=0 total=0 wrong=0 list="" kinds=""
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    ( cd "$dir" && "$ar_tool" x "$archive" ) || { echo "::error::libfido2-$PLATFORM: $ar_tool could not unpack $archive"; exit 1; }
+    # Apple's ar lists and unpacks its symbol table as a member named
+    # __.SYMDEF or "__.SYMDEF SORTED".
+    while IFS= read -r name; do
+        case "$name" in
+            ''|__.SYMDEF|'__.SYMDEF SORTED') ;;
+            *) listed=$((listed + 1)) ;;
+        esac
+    done <<EOF
+$("$ar_tool" t "$archive")
+EOF
+    for f in "$dir"/* "$dir"/.[!.]*; do
+        [ -f "$f" ] || continue
+        case "${f##*/}" in __.SYMDEF|'__.SYMDEF SORTED') continue ;; esac
+        total=$((total + 1))
+        head="$(od -An -tx1 -N4 "$f" | tr -d ' \n')" || head=""
+        case "$head" in
+            7f454c46) kind="ELF" ;;
+            cffaedfe) kind="Mach-O" ;;
+            6486*)    kind="COFF x86-64" ;;
+            64aa*)    kind="COFF ARM64" ;;
+            4243c0de|dec0170b) kind="LLVM bitcode" ;;
+            *)        kind="no object file this script knows (first bytes: $head)" ;;
+        esac
+        case "$kind" in
+            ELF|Mach-O|COFF*)
+                rc=0
+                LC_ALL=C grep -q -F -e '.gnu.lto_' -e '__gnu_lto_slim' -e '.llvm.lto' "$f" || rc=$?
+                case "$rc" in
+                    0) kind="an object that holds .gnu.lto_, __gnu_lto_slim or .llvm.lto, a mark of GCC's or clang's intermediate code" ;;
+                    1) ;;
+                    *) echo "::error::libfido2-$PLATFORM: grep ended with status $rc on ${f##*/} of ${archive##*/}, so intermediate code is not ruled out"
+                       exit 1 ;;
+                esac ;;
+        esac
+        case "$kind" in
+            ELF|Mach-O|COFF*)
+                kinds="$kinds$kind
+" ;;
+            *)
+                wrong=$((wrong + 1))
+                if [ "$wrong" -le 5 ]; then list="$list ${f##*/} is $kind;"; fi ;;
+        esac
+    done
+    if [ "$total" -eq 0 ]; then
+        echo "::error::libfido2-$PLATFORM: $ar_tool found no members in $archive"
+        exit 1
+    fi
+    if [ "$listed" -ne "$total" ]; then
+        echo "::error::libfido2-$PLATFORM: $ar_tool lists $listed members in ${archive##*/} and $total could be read after unpacking: two members share a name, or the file system merged or hid one"
+        exit 1
+    fi
+    if [ "$wrong" -gt 0 ]; then
+        if [ "$wrong" -gt 5 ]; then list="$list and $((wrong - 5)) more"; fi
+        echo "::error::libfido2-$PLATFORM would ship ${archive##*/} with $wrong of $total members that this check refuses:$list"
+        exit 1
+    fi
+    echo "${archive##*/}: $total members, all machine object files ($(printf '%s' "$kinds" | sort | uniq -c | sed 's/^ *//' | tr '\n' ',' | sed 's/,$//')); none begins as LLVM bitcode, none holds .gnu.lto_, __gnu_lto_slim or .llvm.lto"
+}
+
 # --- Windows: source-build the whole stack with MinGW --------------------
 #
 # We deliberately DON'T use Yubico's Windows prebuilt zip.  It ships MSVC
@@ -326,6 +420,8 @@ EOF
     cmake --build . -j "$NCPU"
     cmake --install .
     cd "$BUILD_DIR"
+    # The file the Package step below copies.
+    require_machine_objects "$BUILD_DIR/libcbor-install-$PLATFORM/lib/libcbor.a" "$AR_HOST"
 
     # ---- 3. libfido2 -------------------------------------------------
     if [ ! -d "libfido2-${LIBFIDO2_VERSION}" ]; then
@@ -477,6 +573,9 @@ cmake ../"libcbor-${LIBCBOR_VERSION}" \
 cmake --build . -j "$NCPU"
 cmake --install .
 cd "$BUILD_DIR"
+# The file the packaging step below copies.  ar unpacks an archive
+# whatever machine its members are for (the riscv64 leg cross-compiles).
+require_machine_objects "$BUILD_DIR/libcbor-install-$PLATFORM/lib/libcbor.a" ar
 
 # 2. hidapi (Linux only; macOS uses IOKit natively, Windows uses hid.dll)
 #
