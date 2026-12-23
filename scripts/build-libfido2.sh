@@ -38,11 +38,13 @@ BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/../build}"
 OUTPUT_DIR="${OUTPUT_DIR:-$SCRIPT_DIR/../output}"
 
 # Version pinning — bump these for updates.  check-pinned-versions.yml
-# reads the libfido2 line below each night, compares it with upstream's
-# newest tag and opens an issue when there is a newer one: keep the
-# line's shape.  The other three are not watched that way.
-# check-versions.yml records upstream's latest libcbor, hidapi and
-# OpenSSL in CURRENT_VERSIONS.txt, which this script does not read.
+# reads the four lines below each night, compares each with upstream's
+# release tags and opens an issue when there is a newer one: keep the
+# lines' shape.  OpenSSL is compared with the newest tag of its own
+# line (3.6.x for 3.6.3), and a newer line is reported once.
+# build-release.yml's verify-licenses job clones these four tags by
+# name: a pin moves together with that tag and, where the license text
+# changed, its hash.
 #
 # libfido2 is held at 1.17.0 or later for its Windows loader.  Yubico's
 # advisory YSA-2026-01 (CVE-2026-40947) covers every release before it:

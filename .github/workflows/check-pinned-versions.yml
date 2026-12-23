@@ -1,10 +1,12 @@
 name: Check Pinned Versions
 
-# libfido2 is built at the version scripts/build-libfido2.sh names, and
-# build-release.yml's verify-licenses job hashes the LICENSE of that tag.
-# Moving it is a reviewed edit of both, so a newer upstream tag is
-# reported here, as an issue, and nothing is built for it: this workflow
-# holds no permission to push or to dispatch.
+# scripts/build-libfido2.sh builds four libraries at versions it names
+# itself: libfido2, and the libcbor, hidapi and OpenSSL that go into its
+# archives. build-release.yml's verify-licenses job clones the same four
+# tags and hashes a license file at each. Moving a pin is a reviewed edit
+# of both, so a newer upstream tag is reported here, as an issue, and
+# nothing is built for it: this workflow holds no permission to push or
+# to dispatch.
 #
 # check-versions.yml could not see libfido2. It asked GitHub's releases
 # API, and Yubico publishes tags and no releases, so the answer was a 404
@@ -14,13 +16,43 @@ name: Check Pinned Versions
 # 1.15.0 until 21 December. Tags are read with git ls-remote: no API, so
 # none of its rate limits.
 #
-# One issue per upstream version, recognised by its title among the
-# issues labelled upstream-version, open or closed. Closing one without
-# moving the pin therefore says "seen, staying", and the check is silent
-# until the next tag.
+# The other three check-versions.yml did see, and nothing came of it:
+# until 22 December 2026 it wrote GitHub's latest release of each into
+# CURRENT_VERSIONS.txt, which no build read, and after that nothing
+# looked at them. That day the script built libcbor 0.11.0 where
+# upstream had 0.15.2 and, since November, four published security
+# advisories whose ranges include 0.11.0; hidapi 0.14.0 where upstream
+# had 0.16.0; and OpenSSL 3.6.3, two security releases behind, in a line
+# that OpenSSL's downloads page did not list among the three it
+# supported.
 #
-# Not covered: the script's other pins, libcbor, hidapi and OpenSSL.
-# Nothing watches them; check-versions.yml no longer asks about them.
+# OpenSSL keeps several release lines alive at once, so its pin is
+# compared with the newest tag of its own line, 3.6.x for 3.6.3: a newer
+# tag there is the smallest move. The newest tag of any line would hide
+# it, 4.1.1 standing above 3.6.5, and GitHub's latest release named
+# 3.6.5, 3.5.10 and 4.1.1 in turn. A newer line is reported as a line,
+# once, and not again for each of its releases. Tags do not say when a
+# line stops being supported: the issue links OpenSSL's own list.
+#
+# Only release tags count: x.y.z after the library's prefix (none, v,
+# hidapi-, openssl-). hidapi's -rc tags and OpenSSL's -alpha and -beta
+# are not releases to build from, and sort -V would place them after the
+# release they come before.
+#
+# One issue per upstream version, or per newer OpenSSL line, recognised
+# by its title among the issues labelled upstream-version, open or
+# closed. Closing one without moving the pin therefore says "seen,
+# staying": that version, or that line, is not reported again.
+#
+# Each pin has a stand-in input for a test. A run that was given one
+# opens issues for stand-ins only: the other pins are still compared
+# with upstream and the result printed, and a finding among them waits
+# for a run without stand-ins.
+#
+# Not covered: the OpenSSL in the other four archives (Homebrew's
+# openssl@3 on darwin-arm64, Ubuntu's libssl-dev on Linux), Mesa's pin
+# in scripts/build-mesa-spirv-to-dxil.sh and the LLVM family's commits
+# in CURRENT_VERSIONS.txt.
 
 on:
   schedule:
@@ -33,136 +65,333 @@ on:
         required: false
         default: ""
         type: string
+      libcbor_latest:
+        description: "Test only: treat this as upstream's newest libcbor release (x.y.z, without the v) instead of asking upstream"
+        required: false
+        default: ""
+        type: string
+      hidapi_latest:
+        description: "Test only: treat this as upstream's newest hidapi release (x.y.z, without hidapi-) instead of asking upstream"
+        required: false
+        default: ""
+        type: string
+      openssl_latest:
+        description: "Test only: treat this as upstream's only OpenSSL release (x.y.z, without openssl-) instead of asking upstream"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
   issues: write
 
 jobs:
-  libfido2:
-    name: libfido2 pin against upstream tags
+  pin:
+    name: ${{ matrix.lib }} pin against upstream tags
     runs-on: ubuntu-24.04
+    strategy:
+      # Four questions, not one: an upstream that does not answer turns
+      # its own leg red and leaves the other three compared.
+      fail-fast: false
+      matrix:
+        lib: [libfido2, libcbor, hidapi, OpenSSL]
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5
 
       - name: Read the pin and upstream's newest tag
         id: cmp
+        # Three fetches of at most a minute with two pauses of 20
+        # seconds, and room.
+        timeout-minutes: 6
         env:
-          TEST_LATEST: ${{ inputs.libfido2_latest }}
+          LIB: ${{ matrix.lib }}
+          LIBFIDO2_LATEST: ${{ inputs.libfido2_latest }}
+          LIBCBOR_LATEST: ${{ inputs.libcbor_latest }}
+          HIDAPI_LATEST: ${{ inputs.hidapi_latest }}
+          OPENSSL_LATEST: ${{ inputs.openssl_latest }}
         run: |
           set -euo pipefail
           script=scripts/build-libfido2.sh
-          tag_re='^[0-9]+\.[0-9]+\.[0-9]+$'
+          ver_re='^[0-9]+\.[0-9]+\.[0-9]+$'
 
-          # The pin is the default the build script gives LIBFIDO2_VERSION.
-          PIN=$(sed -n 's/^: "\${LIBFIDO2_VERSION:=\([^}]*\)}".*/\1/p' "$script")
-          if ! [[ "$PIN" =~ $tag_re ]]; then
-            echo "::error file=$script::found no single line of the form : \"\${LIBFIDO2_VERSION:=x.y.z}\" (read '${PIN//$'\n'/ }'); this check takes the pin from that line and is blind without it"
+          # One row per pin: the variable the build script sets, what its
+          # value carries before x.y.z, upstream's repository, what a
+          # release tag carries before x.y.z, which tags the pin is
+          # compared with (all, or those of its own line), and the
+          # stand-in a test may have given.
+          case "$LIB" in
+            libfido2) var=LIBFIDO2_VERSION pin_prefix=''        repo=Yubico/libfido2 tag_prefix=''         scope=all  input=libfido2_latest stand_in=${LIBFIDO2_LATEST:-} ;;
+            libcbor)  var=LIBCBOR_VERSION  pin_prefix=''        repo=PJK/libcbor     tag_prefix='v'        scope=all  input=libcbor_latest  stand_in=${LIBCBOR_LATEST:-} ;;
+            hidapi)   var=HIDAPI_VERSION   pin_prefix='hidapi-' repo=libusb/hidapi   tag_prefix='hidapi-'  scope=all  input=hidapi_latest   stand_in=${HIDAPI_LATEST:-} ;;
+            OpenSSL)  var=OPENSSL_VERSION  pin_prefix=''        repo=openssl/openssl tag_prefix='openssl-' scope=line input=openssl_latest  stand_in=${OPENSSL_LATEST:-} ;;
+            *)
+              echo "::error::this workflow has no row for a library named '$LIB'"
+              exit 1
+              ;;
+          esac
+
+          # The pin is the default the build script gives the variable.
+          RAW=$(sed -n 's/^: "\${'"$var"':=\([^}]*\)}".*/\1/p' "$script")
+          PIN=${RAW#"$pin_prefix"}
+          if [ "$RAW" != "$pin_prefix$PIN" ] || ! [[ "$PIN" =~ $ver_re ]]; then
+            echo "::error file=$script::found no single line of the form : \"\${$var:=${pin_prefix}x.y.z}\" (read '${RAW//$'\n'/ }'); this check takes the pin from that line and is blind without it"
             exit 1
           fi
 
-          if [ -n "$TEST_LATEST" ]; then
-            if ! [[ "$TEST_LATEST" =~ $tag_re ]]; then
-              echo "::error::libfido2_latest must look like 1.18.0, got '$TEST_LATEST'"
+          if [ -n "$stand_in" ]; then
+            if ! [[ "$stand_in" =~ $ver_re ]]; then
+              echo "::error::$input must look like 1.18.0, got '$stand_in'"
               exit 1
             fi
-            LATEST=$TEST_LATEST
+            VERSIONS=$stand_in
             SOURCE=test
           else
-            # A failed fetch must not read as "no newer tag": three tries,
-            # and the job fails if they bring nothing or nothing x.y.z.
+            # A failed fetch must not read as "no newer tag": three tries
+            # of at most a minute each, and the job fails if they bring
+            # nothing or nothing of the release shape.
             TAGS=""
             for try in 1 2 3; do
-              TAGS=$(git ls-remote --tags --refs https://github.com/Yubico/libfido2.git) && [ -n "$TAGS" ] && break
+              TAGS=$(timeout 60 git ls-remote --tags --refs "https://github.com/$repo.git") && [ -n "$TAGS" ] && break
               TAGS=""
               [ "$try" = 3 ] || sleep 20
             done
             if [ -z "$TAGS" ]; then
-              echo "::error::git ls-remote gave no tags for Yubico/libfido2 in three tries; nothing was compared"
+              echo "::error::git ls-remote gave no tags for $repo in three tries; nothing was compared"
               exit 1
             fi
-            LATEST=$(printf '%s\n' "$TAGS" | sed -n 's|^.*refs/tags/||p' | grep -E "$tag_re" | sort -V | tail -1) || true
-            if [ -z "$LATEST" ]; then
-              echo "::error::no tag of Yubico/libfido2 looks like x.y.z; nothing was compared"
+            # Release tags only, without their prefix, oldest first.
+            VERSIONS=$(printf '%s\n' "$TAGS" | sed -n 's|^.*refs/tags/||p' | grep -E "^${tag_prefix}[0-9]+\.[0-9]+\.[0-9]+\$" | sed "s|^${tag_prefix}||" | sort -V) || true
+            if [ -z "$VERSIONS" ]; then
+              echo "::error::no tag of $repo looks like ${tag_prefix}x.y.z; nothing was compared"
               exit 1
             fi
             SOURCE=upstream
           fi
+          NEWEST=$(printf '%s\n' "$VERSIONS" | tail -1)
 
-          if [ "$LATEST" = "$PIN" ]; then
+          LINE=""
+          NEWER_LINE=""
+          if [ "$scope" = line ]; then
+            # The newest tag of the pin's own line, and whether the
+            # newest tag of all belongs to a newer line.
+            LINE=${PIN%.*}
+            LATEST=""
+            while IFS= read -r v; do
+              if [ "${v%.*}" = "$LINE" ]; then LATEST=$v; fi
+            done <<< "$VERSIONS"
+            if [ "${NEWEST%.*}" != "$LINE" ] && [ "$(printf '%s\n%s\n' "$LINE" "${NEWEST%.*}" | sort -V | tail -1)" = "${NEWEST%.*}" ]; then
+              NEWER_LINE=${NEWEST%.*}
+            fi
+            what="newest $LINE tag"
+          else
+            LATEST=$NEWEST
+            what="newest tag"
+          fi
+
+          if [ -z "$LATEST" ]; then
+            # Only a line can come up empty. From upstream that is no
+            # answer; from a stand-in of another line it is the test.
+            if [ "$SOURCE" = upstream ]; then
+              echo "::error::no tag of $repo is in the $LINE line the build pins; nothing was compared"
+              exit 1
+            fi
+            STATE=uncompared
+          elif [ "$LATEST" = "$PIN" ]; then
             STATE=current
           elif [ "$(printf '%s\n%s\n' "$PIN" "$LATEST" | sort -V | tail -1)" = "$LATEST" ]; then
             STATE=behind
           else
             STATE=ahead
-            echo "::warning::the build pins libfido2 $PIN, which is newer than upstream's newest tag $LATEST"
+            echo "::warning::the build pins $LIB $PIN, which is newer than upstream's $what $LATEST"
           fi
 
-          echo "libfido2: the build pins $PIN; newest tag ($SOURCE) $LATEST; $STATE"
-          echo "libfido2: the build pins \`$PIN\`; newest tag ($SOURCE) \`$LATEST\`; **$STATE**" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATE" = uncompared ]; then
+            echo "$LIB: the build pins $PIN; the stand-in $NEWEST is not a $LINE tag, so the $LINE line was not compared"
+            echo "$LIB: the build pins \`$PIN\`; the stand-in \`$NEWEST\` is not a $LINE tag, so the $LINE line was **not compared**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$LIB: the build pins $PIN; $what ($SOURCE) $LATEST; $STATE"
+            echo "$LIB: the build pins \`$PIN\`; $what ($SOURCE) \`$LATEST\`; **$STATE**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$scope" = line ]; then
+            if [ -n "$NEWER_LINE" ]; then
+              echo "$LIB: newest tag of any line ($SOURCE) $NEWEST; $NEWER_LINE is a newer line than $LINE"
+              echo "$LIB: newest tag of any line ($SOURCE) \`$NEWEST\`; **$NEWER_LINE is a newer line** than $LINE" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "$LIB: newest tag of any line ($SOURCE) $NEWEST; no line newer than $LINE"
+              echo "$LIB: newest tag of any line ($SOURCE) \`$NEWEST\`; no line newer than $LINE" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          # A run that was given a stand-in is a test and reports
+          # stand-ins only.
+          REPORT=no
+          if [ "$STATE" = behind ] || [ -n "$NEWER_LINE" ]; then
+            if [ "$SOURCE" = test ] || [ -z "${LIBFIDO2_LATEST:-}${LIBCBOR_LATEST:-}${HIDAPI_LATEST:-}${OPENSSL_LATEST:-}" ]; then
+              REPORT=yes
+            else
+              echo "$LIB: not reported, because this run was given a stand-in for another pin; a run without stand-ins reports it"
+              echo "$LIB: **not reported**, because this run was given a stand-in for another pin" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
           {
             echo "pin=$PIN"
             echo "latest=$LATEST"
             echo "state=$STATE"
             echo "source=$SOURCE"
+            echo "input=$input"
+            echo "line=$LINE"
+            echo "newer_line=$NEWER_LINE"
+            echo "newest=$NEWEST"
+            echo "report=$REPORT"
           } >> "$GITHUB_OUTPUT"
 
       - name: Report a newer tag once
-        if: steps.cmp.outputs.state == 'behind'
+        if: steps.cmp.outputs.report == 'yes'
         uses: actions/github-script@v7
+        timeout-minutes: 5
         env:
+          LIB: ${{ matrix.lib }}
           PIN: ${{ steps.cmp.outputs.pin }}
           LATEST: ${{ steps.cmp.outputs.latest }}
+          STATE: ${{ steps.cmp.outputs.state }}
           SOURCE: ${{ steps.cmp.outputs.source }}
+          INPUT: ${{ steps.cmp.outputs.input }}
+          LINE: ${{ steps.cmp.outputs.line }}
+          NEWER_LINE: ${{ steps.cmp.outputs.newer_line }}
+          NEWEST: ${{ steps.cmp.outputs.newest }}
         with:
           script: |
-            const { PIN: pin, LATEST: latest, SOURCE: source } = process.env;
+            const { LIB: lib, PIN: pin, LATEST: latest, STATE: state, SOURCE: source, INPUT: input,
+                    LINE: line, NEWER_LINE: newerLine, NEWEST: newest } = process.env;
             const { owner, repo } = context.repo;
             const label = 'upstream-version';
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const script = '`scripts/build-libfido2.sh`';
+            const gate = 'the verify-licenses job of `build-release.yml`';
+
+            // What each library's issue says: the tag and the pin, where the
+            // library ships, where to read what changed, and what a move
+            // takes. Where it ships repeats the build script's header.
+            const libs = {
+              libfido2: {
+                first: `Yubico has tagged libfido2 ${latest}. ${script} builds ${pin}, and ${gate} hashes the LICENSE of that tag.`,
+                look: [
+                  `- What changed: https://github.com/Yubico/libfido2/compare/${pin}...${latest} (its NEWS file is in that diff)`,
+                  '- Whether it fixes something that ships here: https://www.yubico.com/support/security-advisories/',
+                ],
+                license: 'LICENSE',
+              },
+              libcbor: {
+                first: `libcbor ${latest} is tagged upstream (PJK/libcbor, tag \`v${latest}\`). ${script} builds ${pin} into every libfido2 archive, and ${gate} hashes the LICENSE.md of tag \`v${pin}\`.`,
+                look: [
+                  `- What changed: https://github.com/PJK/libcbor/compare/v${pin}...v${latest} (its CHANGELOG.md is in that diff)`,
+                  '- Whether it fixes something that ships here: https://github.com/PJK/libcbor/security/advisories',
+                ],
+                license: 'LICENSE.md',
+              },
+              hidapi: {
+                first: `hidapi ${latest} is tagged upstream (libusb/hidapi, tag \`hidapi-${latest}\`). ${script} builds ${pin}, its hidraw backend, into the Linux libfido2 archives, and ${gate} hashes the LICENSE.txt of tag \`hidapi-${pin}\`.`,
+                look: [
+                  `- What changed: https://github.com/libusb/hidapi/compare/hidapi-${pin}...hidapi-${latest}`,
+                  `- Its release notes: https://github.com/libusb/hidapi/releases/tag/hidapi-${latest}`,
+                ],
+                license: 'LICENSE.txt',
+              },
+              OpenSSL: {
+                first: `OpenSSL ${latest} is tagged upstream (openssl/openssl, tag \`openssl-${latest}\`), the newest of the ${line} line. ${script} builds ${pin} from source for windows-amd64, windows-arm64 and darwin-amd64, and ${gate} hashes the LICENSE.txt of tag \`openssl-${pin}\`. The other libfido2 archives do not follow this pin: darwin-arm64 bundles Homebrew's openssl@3 and the Linux ones Ubuntu's libssl-dev.`,
+                look: [
+                  `- What it fixes: https://github.com/openssl/openssl/releases/tag/openssl-${latest} and https://openssl-library.org/news/vulnerabilities/`,
+                  `- What changed: https://github.com/openssl/openssl/compare/openssl-${pin}...openssl-${latest} (its CHANGES.md and NEWS.md are in that diff)`,
+                  '- Which lines OpenSSL still supports: https://openssl-library.org/source/',
+                ],
+                license: 'LICENSE.txt',
+              },
+            };
+            const about = libs[lib];
+            if (!about) throw new Error(`no text for a library named '${lib}'`);
+
+            const testNote = source === 'test'
+              ? [`**Test run.** The newest tag was given by hand (\`${input}\`), not read from upstream.`, '']
+              : [];
+
+            // key: what a title starts with after the library's name, and
+            // what the search below goes by.
+            const reports = [];
+            if (state === 'behind') {
+              reports.push({
+                key: latest,
+                title: `${lib} ${latest} is tagged upstream — the build pins ${pin}`,
+                body: [
+                  ...testNote,
+                  about.first,
+                  '',
+                  'Nothing was built or released because of this.',
+                  '',
+                  ...about.look,
+                  '',
+                  `Moving the pin is an edit of the script's default together with the gate's tag and ${about.license} hash, and a look at what the archives then carry.`,
+                  '',
+                  `Closing this issue without moving the pin silences the check for ${latest}; a later tag opens a new issue.`,
+                  '',
+                  `Found by ${run}.`,
+                ].join('\n'),
+              });
+            }
+            if (newerLine) {
+              reports.push({
+                key: newerLine,
+                title: `${lib} ${newerLine} is a newer release line upstream — the build pins ${pin}`,
+                body: [
+                  ...testNote,
+                  `${lib}'s newest tag is ${newest}, of the ${newerLine} line. ${script} pins ${pin}, of the ${line} line, and builds it from source for windows-amd64, windows-arm64 and darwin-amd64.`,
+                  '',
+                  'Nothing was built or released because of this.',
+                  '',
+                  '- Which lines OpenSSL still supports, and until when: https://openssl-library.org/source/ (tags do not say when a line ends)',
+                  `- What the ${newerLine} line brings: https://github.com/openssl/openssl/blob/openssl-${newest}/NEWS.md`,
+                  `- A newer tag of the ${line} line gets an issue of its own.`,
+                  '',
+                  `Moving to another line is an edit of the script's default together with the gate's tag and ${about.license} hash, a build of the legs that compile it, and a look at what the archives then carry.`,
+                  '',
+                  `Closing this issue without moving the pin silences the check for the ${newerLine} line; a later line opens a new issue.`,
+                  '',
+                  `Found by ${run}.`,
+                ].join('\n'),
+              });
+            }
 
             // The search below goes by this label: make it on its first use.
             try {
               await github.rest.issues.getLabel({ owner, repo, name: label });
             } catch (e) {
               if (e.status !== 404) throw e;
-              await github.rest.issues.createLabel({
-                owner, repo, name: label, color: '5319e7',
-                description: 'A hand-pinned dependency has a newer upstream tag',
-              });
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name: label, color: '5319e7',
+                  description: 'A hand-pinned dependency has a newer upstream tag',
+                });
+              } catch (e2) {
+                // 422: another leg of this run made it in between.
+                if (e2.status !== 422) throw e2;
+              }
             }
 
             const reported = await github.paginate(github.rest.issues.listForRepo, {
               owner, repo, state: 'all', labels: label, per_page: 100,
             });
-            const seen = reported.find(i => !i.pull_request && i.title.startsWith(`libfido2 ${latest} `));
-            if (seen) {
-              core.notice(`libfido2 ${latest} was reported in issue ${seen.number}, now ${seen.state}; nothing opened`);
-              return;
+            for (const report of reports) {
+              const seen = reported.find(i => !i.pull_request && i.title.startsWith(`${lib} ${report.key} `));
+              if (seen) {
+                core.notice(`${lib} ${report.key} was reported in issue ${seen.number}, now ${seen.state}; nothing opened`);
+                continue;
+              }
+              const created = await github.rest.issues.create({
+                owner, repo,
+                title: report.title,
+                body: report.body,
+                labels: [label, 'automated'],
+              });
+              core.notice(`Opened issue ${created.data.number}: ${report.title.split(' — ')[0]}`);
             }
-
-            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-            const body = [
-              ...(source === 'test'
-                ? ['**Test run.** The newest tag was given by hand (`libfido2_latest`), not read from upstream.', '']
-                : []),
-              `Yubico has tagged libfido2 ${latest}. \`scripts/build-libfido2.sh\` builds ${pin}, and the verify-licenses job of \`build-release.yml\` hashes the LICENSE of that tag.`,
-              '',
-              'Nothing was built or released because of this.',
-              '',
-              `- What changed: https://github.com/Yubico/libfido2/compare/${pin}...${latest} (its NEWS file is in that diff)`,
-              '- Whether it fixes something that ships here: https://www.yubico.com/support/security-advisories/',
-              '',
-              "Moving the pin is an edit of the script's default together with the gate's tag and LICENSE hash, and a look at what the archives then carry.",
-              '',
-              `Closing this issue without moving the pin silences the check for ${latest}; a later tag opens a new issue.`,
-              '',
-              `Found by ${run}.`,
-            ].join('\n');
-
-            const created = await github.rest.issues.create({
-              owner, repo,
-              title: `libfido2 ${latest} is tagged upstream — the build pins ${pin}`,
-              body,
-              labels: [label, 'automated'],
-            });
-            core.notice(`Opened issue ${created.data.number}: libfido2 ${latest} is tagged upstream`);
